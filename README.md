@@ -1,16 +1,18 @@
 # SynoSimpleUSBMirror
 
-Mirror Synology shared folders to USB drives with scheduled jobs, live logs, and cancellation in the DSM desktop.
+Mirror Synology shared folders to USB drives identified by a per-job key file. Schedule backups, view live logs, and cancel jobs from the DSM desktop.
 
 ## Install and use
 
 Requires Synology DSM 7.4 or later and a DSM administrator account. The SPK is architecture-independent.
 
 1. Download the `.spk` from [Releases](../../releases) and install it with **Package Center → Manual Install**.
-2. Open **SynoSimpleUSBMirror** from the DSM main menu. Connect the USB drive and expand **NAS shared folders**. Use **Grant share permissions** to give the package account read access to NAS shares and read/write access to mounted USB shares.
-3. Create a backup job, select the source shares, and save it. Each job gets an editable 32-character key. Use **Key file** on the saved job to link the USB drive.
-4. Choose **Run** or add a weekly **Schedule** in DSM Task Scheduler. Changing schedules and running the permissions tool from the app require HTTPS and DSM password confirmation.
-5. Check job status and progress under **Log**. Use **Cancel** to stop a queued or running job.
+2. Open **SynoSimpleUSBMirror** from the DSM main menu. Connect the USB drive and expand **NAS shared folders and grant share permissions**. Use **Grant share permissions** to give the package account read access to NAS shares and read/write access to mounted USB shares.
+3. Create a backup job, select the source shares, and save it. Each job gets an editable 32-character key. Choose **Actions → Key file** on the saved job to link the USB drive.
+4. Open **Actions** to **Run** the job or set a weekly **Schedule** in DSM Task Scheduler. Changing schedules and running the permissions tool from the app require HTTPS and DSM password confirmation.
+5. Check the run state in **Status**. Use **Actions → Log** for progress or **Actions → Cancel** to stop a queued or running job.
+
+The job table refreshes every five seconds while the app window is visible. **USB drive** reports whether the drive is connected and when a backup was last completed on it. **Last started** records when a run is accepted, including time spent waiting for the drive. **Last successful completion** records the latest successful run. Both times are stored on the NAS.
 
 Each selected share is mirrored into a same-name folder at the USB root. Files removed from a source are also removed from its mirror folder after a successful copy pass. Keep unrelated files outside the mirror folders. The app flushes pending writes before reporting success.
 
@@ -42,4 +44,4 @@ python3 build.py
 
 The SPK is written to `dist/`. The tests use simulated DSM services. Test installation, USB access, and email delivery on DSM before deployment.
 
-On GitHub, push a `vMAJOR.MINOR.PATCH` tag that matches the version in `src/spk/INFO` before the package build suffix. The workflow tests and builds the package, then creates a draft GitHub release with the SPK and its SHA-256 checksum.
+On GitHub, push a tag matching the version in `src/spk/INFO`. Include the build suffix for a build-only release, for example `v1.3.5-0014`. The workflow tests and builds the package, then creates a draft GitHub release with the SPK and its SHA-256 checksum.

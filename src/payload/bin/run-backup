@@ -8,7 +8,7 @@ if [[ "$mode" == scheduled ]]; then
     take_lifecycle -s && [[ -f "$ENABLED" ]] && take_job || exit 1
     [[ -f "$JOB/config" ]] || exit 1
     exec >>"$JOB/last.log" 2>&1
-    : > "$JOB/last.log" || exit 1
+    begin_run || { echo 'Could not initialize the backup run.' >&2; exit 1; }
 else
     open_job "$2" &&
         [[ "$JOB/run.lock" -ef "/proc/$$/fd/9" && "$STATE/lifecycle.lock" -ef "/proc/$$/fd/7" ]] ||
@@ -31,7 +31,10 @@ finish() {
     local code=$1 result=${2:-error}
     trap - INT TERM
     if (( code == 0 )); then result=success; fi
-    write_status "$result" || printf '%s\n' 'Could not save status.'
+    if ! write_status "$result"; then
+        printf '%s\n' 'Could not save status.' >&2
+        if (( code == 0 )); then code=1 result=error; fi
+    fi
     rm -f -- "$JOB/worker"
     exec 6>&-
     if [[ "$result" != success ]]; then
@@ -61,7 +64,6 @@ abort_run() {
 }
 
 trap abort_run INT TERM
-write_status waiting || exit 1
 record_worker || finish 1
 load_job || finish 1
 printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$NAME"

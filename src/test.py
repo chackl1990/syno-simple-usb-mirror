@@ -71,6 +71,12 @@ fi
         assert h.startswith(f'Status: {code} '.encode()),(action,h,b,c.stderr)
         return b.decode()
     def jobs(): return {j['id']:j for j in json.loads(call('list'))['jobs']}
+    def drive_state(id):
+        job = jobs()[id]
+        return job['driveFound'], job['driveCompleted']
+    def history(id):
+        job = jobs()[id]
+        return job['lastStarted'], job['lastSuccess']
     def wait(id,status):
         end=time.monotonic()+9
         while time.monotonic() < end:
@@ -97,9 +103,18 @@ fi
     id1,id2=save('Test job one',k1),save('Test job two',k2)
     assert save('Updated test job',k1,id1)==id1
     assert jobs()[id1]['name']=='Updated test job'
+    assert history(id1) == ('', '')
+    assert drive_state(id1) == (False, '')
+    legacy = state/'jobs'/id2
+    (legacy/'status').write_text('success\n2000-01-01 00:01:00\n')
+    (legacy/'last.log').write_text('[2000-01-01 00:00:00] Test job two\n')
+    assert history(id2) == ('2000-01-01 00:00:00', '2000-01-01 00:01:00')
+    (legacy/'status').unlink()
+    (legacy/'last.log').unlink()
     mark(id1)
     mark(id2)
     assert (usb/f'.drvky-mirror-{k1}').read_bytes()==b''
+    assert drive_state(id1) == (True, '')
     mounts.write_text(entry.replace(str(usb), str(usb)+'2'))
     assert json.loads(call('choices'))['drives']==[]
     call('marker',arg=id1,method='POST',body=str(usb),code=400)
@@ -117,6 +132,9 @@ fi
     assert 'Waiting for the USB drive lock' in call('log',arg=id1)
     start(id2)
     wait(id2,'waiting')
+    queued_start, queued_success = history(id2)
+    assert re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}', queued_start)
+    assert queued_success == ''
     call('delete',method='POST',arg=id1,code=409)
     script(life,'prestop',code=1)
     wait(id1,'success')
@@ -125,7 +143,20 @@ fi
     finish1=usb/f'.finish-mirror-{k1}.txt'
     finish2=usb/f'.finish-mirror-{k2}.txt'
     assert all(re.fullmatch(r'\d{4}(?:-\d{2}){5}\n',f.read_text()) for f in (finish1,finish2))
+    start1, success1 = history(id1)
+    assert start1 and success1 >= start1
+    assert history(id2)[0] == queued_start
+    _, drive_finished = drive_state(id1)
+    assert drive_finished.replace(' ', '-').replace(':', '-') == finish1.read_text().strip()
+    finish1.write_text('2000-02-29-12-34-56\n')
+    assert drive_state(id1) == (True, '2000-02-29 12:34:56')
+    assert history(id1) == (start1, success1)
+    mounts.write_text('')
+    assert drive_state(id1) == (False, '')
+    assert history(id1) == (start1, success1)
+    mounts.write_text(entry)
     finish1.write_text('prior result\n')
+    assert drive_state(id1) == (True, '')
     assert (root/'flush').read_text().splitlines()==['flush','flush','flush','flush']
     assert (usb/'Pictures/copied.txt').exists()
     assert not (usb/'Updated test job').exists()
@@ -138,6 +169,7 @@ fi
     start(id1,'fail')
     wait(id1,'error')
     assert obsolete.exists() and finish1.read_text()=='prior result\n'
+    assert history(id1)[1] == success1
     assert 'sys err 0x11100000 SynoSimpleUSBMirror ERROR: Backup failed' in (root/'system-log').read_text()
     start(id1,'disconnect')
     wait(id1,'error')
@@ -145,6 +177,8 @@ fi
     mark(id1)
     script(pkg/'target/bin/run-backup','scheduled',id1)
     assert jobs()[id1]['status']=='success'
+    scheduled_start, scheduled_success = history(id1)
+    assert scheduled_start and scheduled_success >= scheduled_start
     assert re.fullmatch(r'\d{4}(?:-\d{2}){5}\n',finish1.read_text())
     last_success=finish1.read_bytes()
     assert not obsolete.exists()
@@ -153,6 +187,7 @@ fi
     wait(id1,'error')
     assert 'Could not flush pending writes' in call('log',arg=id1)
     assert finish1.read_bytes()==last_success
+    assert history(id1)[1] == scheduled_success
     print('OK: copy errors and missing key files prevent deletion, and scheduled runs work',flush=True)
     mark(id2)
     (root/'rsync-started').unlink(missing_ok=True)
@@ -178,6 +213,7 @@ fi
     assert (root/'calls').read_text().splitlines()[len(before):][0].startswith('slow')
     assert len((root/'calls').read_text().splitlines()[len(before):])==1
     assert finish1.read_bytes()==last_success
+    assert history(id1)[1] == scheduled_success
     assert jobs()[id2]['status']=='cancelled'
     errors=(root/'system-log').read_text().splitlines()
     assert sum('sys err 0x11100000 SynoSimpleUSBMirror ERROR: Backup cancelled' in line for line in errors)==2

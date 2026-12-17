@@ -1,6 +1,7 @@
 'use strict';
 
 const $ = (id) => document.getElementById(id);
+const actionMenu = $('actions-menu');
 const labels = {
   never: 'Ready', waiting: 'Queued', running: 'Running',
   cancelling: 'Cancelling', finalizing: 'Flushing writes',
@@ -15,6 +16,7 @@ let signature = '';
 let scheduleJob = null;
 let scheduleBusy = false;
 let rightsBusy = false;
+let openActionMenu = null;
 
 async function request(action, id = '', method = 'GET', body) {
   // The app page and DSM window share the same origin.
@@ -38,11 +40,84 @@ function feedback(message, error = false) {
 
 function action(label, handler, disabled) {
   const button = document.createElement('button');
+  button.type = 'button';
   button.textContent = label;
   button.disabled = Boolean(disabled);
-  button.onclick = () => Promise.resolve().then(handler)
-    .catch((error) => feedback(error.message, true));
+  button.onclick = () => {
+    closeActions(true);
+    return Promise.resolve().then(handler).catch((error) => feedback(error.message, true));
+  };
   return button;
+}
+
+function closeActions(restoreFocus = false) {
+  if (!openActionMenu) return;
+  const { trigger } = openActionMenu;
+  openActionMenu = null;
+  actionMenu.hidden = true;
+  trigger.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) trigger.focus({ preventScroll: true });
+}
+
+function positionActions() {
+  const bounds = openActionMenu.trigger.getBoundingClientRect();
+  const edge = 6;
+  const { clientHeight, clientWidth } = document.documentElement;
+  const left = Math.min(bounds.right, clientWidth - edge) - actionMenu.offsetWidth;
+  const below = bounds.bottom + 4;
+  const top = below + actionMenu.offsetHeight <= clientHeight - edge
+    ? below : bounds.top - actionMenu.offsetHeight - 4;
+  actionMenu.style.left = Math.max(edge, left) + 'px';
+  actionMenu.style.top = Math.max(edge, top) + 'px';
+}
+
+function populateActions(job) {
+  const focused = actionMenu.contains(document.activeElement) ? document.activeElement.textContent : '';
+  const active = activeStates.includes(job.status);
+  const buttons = [
+    action('Run', () => change('start', job.id), active),
+    action('Cancel', async () => {
+      await change('stop', job.id);
+      await showLog(job);
+    }, !['waiting', 'running'].includes(job.status)),
+    action('Edit', () => edit(job.id), active),
+    action('Schedule', () => openSchedule(job)),
+    action('Key file', () => marker(job.id), active),
+    action('Log', () => showLog(job)),
+    action('Delete', () => {
+      if (window.confirm('Delete job “' + job.name + '”? USB data will be kept.')) {
+        return deleteJob(job);
+      }
+    }, active),
+  ];
+  actionMenu.setAttribute('aria-label', 'Actions for ' + job.name);
+  actionMenu.replaceChildren(...buttons);
+  if (focused) {
+    const enabled = buttons.filter((button) => !button.disabled);
+    (enabled.find((button) => button.textContent === focused) || enabled[0]).focus({ preventScroll: true });
+  }
+}
+
+function toggleActions(job, trigger) {
+  if (openActionMenu?.trigger === trigger) {
+    closeActions(true);
+    return;
+  }
+  closeActions();
+  openActionMenu = { job, trigger };
+  populateActions(job);
+  actionMenu.hidden = false;
+  trigger.setAttribute('aria-expanded', 'true');
+  positionActions();
+  actionMenu.querySelector('button:not(:disabled)').focus({ preventScroll: true });
+}
+
+function timestamp(value) {
+  const time = document.createElement('time');
+  time.className = 'timestamp';
+  time.dateTime = value.replace(' ', 'T');
+  time.textContent = value;
+  return time;
 }
 
 function render(jobs) {
@@ -51,39 +126,57 @@ function render(jobs) {
   signature = next;
   $('counts').textContent = jobs.filter((job) => activeStates.includes(job.status) && job.status !== 'waiting').length +
     ' running · ' + jobs.filter((job) => job.status === 'waiting').length + ' queued';
-  $('jobs').replaceChildren();
-  if (!jobs.length) {
-    const row = $('jobs').insertRow();
-    const cell = row.insertCell();
-    cell.colSpan = 4;
-    cell.textContent = 'No backup jobs yet.';
-  }
-  for (const job of jobs) {
-    const row = $('jobs').insertRow();
-    row.insertCell().textContent = job.name;
-    const state = row.insertCell();
+  const body = $('jobs');
+  const previous = new Map(Array.from(body.rows, (row) => [row.dataset.jobId, row]));
+  for (const [index, job] of jobs.entries()) {
+    let row = previous.get(job.id);
+    if (!row) {
+      row = body.insertRow(index);
+      row.dataset.jobId = job.id;
+      for (let column = 0; column < 6; column++) row.insertCell();
+      const actions = row.cells[5];
+      actions.className = 'actions';
+      const trigger = actions.appendChild(document.createElement('button'));
+      trigger.type = 'button';
+      trigger.className = 'actions-toggle';
+      trigger.textContent = 'Actions';
+      trigger.setAttribute('aria-controls', actionMenu.id);
+      trigger.setAttribute('aria-expanded', 'false');
+    } else if (row !== body.rows[index]) {
+      body.insertBefore(row, body.rows[index]);
+    }
+    previous.delete(job.id);
+    const [name, state, drive, started, success, actions] = row.cells;
+    name.className = 'job-name';
+    name.textContent = job.name;
     state.textContent = labels[job.status] || job.status;
     state.dataset.state = job.status;
-    row.insertCell().textContent = job.updated || '—';
-    const controls = row.insertCell().appendChild(document.createElement('div'));
-    controls.className = 'row-actions';
-    const active = activeStates.includes(job.status);
-    controls.append(
-      action('Run', () => change('start', job.id), active),
-      action('Cancel', async () => {
-        await change('stop', job.id);
-        await showLog(job);
-      }, !['waiting', 'running'].includes(job.status)),
-      action('Edit', () => edit(job.id), active),
-      action('Schedule', () => openSchedule(job)),
-      action('Key file', () => marker(job.id), active),
-      action('Log', () => showLog(job)),
-      action('Delete', () => {
-        if (window.confirm('Delete job “' + job.name + '”? USB data will be kept.')) {
-          return deleteJob(job);
-        }
-      }, active),
-    );
+    drive.className = 'drive-status';
+    if (job.driveCompleted) {
+      drive.replaceChildren('Last completed ', timestamp(job.driveCompleted));
+    } else {
+      drive.textContent = job.driveFound ? 'Not yet completed' : 'Drive not found';
+    }
+    started.replaceChildren(job.lastStarted ? timestamp(job.lastStarted) : '—');
+    success.replaceChildren(job.lastSuccess ? timestamp(job.lastSuccess) : '—');
+    const trigger = actions.firstElementChild;
+    trigger.setAttribute('aria-label', 'Actions for ' + job.name);
+    trigger.onclick = () => toggleActions(job, trigger);
+    if (openActionMenu?.trigger === trigger &&
+        (openActionMenu.job.status !== job.status || openActionMenu.job.name !== job.name)) {
+      openActionMenu.job = job;
+      populateActions(job);
+    }
+  }
+  for (const row of previous.values()) row.remove();
+  if (!jobs.length) {
+    const cell = body.insertRow().insertCell();
+    cell.colSpan = 6;
+    cell.textContent = 'No backup jobs yet.';
+  }
+  if (openActionMenu) {
+    if (openActionMenu.trigger.isConnected) positionActions();
+    else closeActions();
   }
 }
 
@@ -317,7 +410,7 @@ async function loadPermissionsScript() {
   const field = $('permissions-script');
   if (field.value) return;
   try {
-    const response = await fetch('assets/grant-permissions.txt');
+    const response = await fetch('assets/grant-permissions.txt', { cache: 'no-store' });
     if (!response.ok) throw new Error();
     field.value = await response.text();
     $('copy-permissions').disabled = false;
@@ -424,6 +517,29 @@ $('manual-permissions').addEventListener('toggle', () => {
   if ($('manual-permissions').open) void loadPermissionsScript();
 });
 $('closelog').onclick = () => { logId = ''; $('logpanel').hidden = true; };
+document.addEventListener('pointerdown', (event) => {
+  if (openActionMenu && !actionMenu.contains(event.target) && !openActionMenu.trigger.contains(event.target)) {
+    closeActions();
+  }
+});
+document.addEventListener('keydown', (event) => {
+  if (openActionMenu && event.key === 'Escape') {
+    event.preventDefault();
+    closeActions(true);
+  }
+});
+actionMenu.addEventListener('focusout', (event) => {
+  if (event.relatedTarget && !actionMenu.contains(event.relatedTarget) && event.relatedTarget !== openActionMenu?.trigger) {
+    closeActions();
+  }
+});
+document.addEventListener('scroll', (event) => {
+  if (event.target !== actionMenu) closeActions();
+}, true);
+window.addEventListener('resize', () => closeActions());
 void refresh();
 updateRightsButton();
-setInterval(() => { if (!document.hidden) void refresh(); }, 2500);
+setInterval(() => {
+  const frame = window.frameElement;
+  if (!document.hidden && (!frame || frame.getClientRects().length)) void refresh();
+}, 5000);

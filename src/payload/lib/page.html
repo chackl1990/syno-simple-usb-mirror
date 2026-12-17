@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SynoSimpleUSBMirror</title>
 <link rel="icon" href="images/icon_32.png">
-<script src="assets/schedule.js" defer></script>
-<script src="assets/rights.js" defer></script>
-<script src="assets/usbmirror.js" defer></script>
+<script src="assets/schedule.js?v=@PACKAGE_VERSION@" defer></script>
+<script src="assets/rights.js?v=@PACKAGE_VERSION@" defer></script>
+<script src="assets/usbmirror.js?v=@PACKAGE_VERSION@" defer></script>
 <style>
 *{box-sizing:border-box}
 body{margin:0;color:#253044;background:white;font:14px system-ui,sans-serif}
@@ -27,9 +27,16 @@ button:hover:enabled{filter:brightness(.94)}
 table{width:100%;border-collapse:collapse;text-align:left}
 th{background:#f3f6fa;font-weight:600}
 th,td{padding:9px 10px;border-bottom:1px solid #dde4ee}
-td:first-child{overflow-wrap:anywhere;min-width:105px}
-.row-actions{display:flex;gap:4px;flex-wrap:wrap}
-.row-actions button{padding:4px 8px}
+td.job-name{overflow-wrap:anywhere;min-width:96px}
+.timestamp{white-space:nowrap;font-variant-numeric:tabular-nums}
+.drive-status time{display:block;margin-top:3px}
+th:last-child,td.actions{text-align:right;width:1%}
+.actions-toggle{white-space:nowrap}
+.actions-toggle::after{content:"";display:inline-block;margin-left:8px;border:4px solid transparent;border-top-color:currentColor;transform:translateY(2px)}
+.actions-menu{position:fixed;z-index:2;min-width:144px;max-height:calc(100vh - 12px);overflow:auto;padding:4px;background:white;border:1px solid #d5deeb;border-radius:4px;box-shadow:0 4px 12px #2530442b}
+.actions-menu button{display:block;width:100%;background:transparent;border:0;text-align:left;padding:7px 10px}
+.actions-menu button:hover:enabled,.actions-menu button:focus-visible{background:#edf4fb}
+@media(max-width:720px){th,td{padding:8px 7px}.timestamp{white-space:normal}}
 [data-state=running]{color:#1663a5}[data-state=error],[data-state=interrupted],#feedback[data-error=true]{color:#a52527}
 [data-state=success]{color:#13734c}
 #feedback{min-height:20px;margin-top:8px}
@@ -54,15 +61,15 @@ fieldset label{display:block;font-weight:400;padding:3px}
 </head>
 <body>
 <main>
-<header><div><h1>SynoSimpleUSBMirror</h1><small>Mirror Synology shared folders to USB drives.</small></div><div class="toolbar"><button id="refresh">Refresh</button><button class="primary" id="new">Create backup</button></div></header>
+<header><div><h1>SynoSimpleUSBMirror</h1><small>Mirror Synology shared folders to USB drives identified by a per-job key file.</small></div><div class="toolbar"><button id="refresh">Refresh</button><button class="primary" id="new">Create backup</button></div></header>
 <p id="counts" aria-live="polite"></p>
 <p id="feedback" role="status">Connecting to DSM…</p>
-<div class="table"><table><thead><tr><th>Job</th><th>Status</th><th>Updated</th><th>Actions</th></tr></thead><tbody id="jobs"></tbody></table></div>
+<div class="table"><table><thead><tr><th>Job</th><th>Status</th><th>USB drive</th><th>Last started</th><th>Last successful completion</th><th>Actions</th></tr></thead><tbody id="jobs"></tbody></table></div>
+<div id="actions-menu" class="actions-menu" role="group" aria-label="Job actions" hidden></div>
 <details id="share-overview">
-<summary>NAS shared folders</summary>
+<summary>NAS shared folders and grant share permissions</summary>
 <ul id="share-list"><li>Expand to load shared folders.</li></ul>
-<section class="permissions-guide" aria-labelledby="permissions-title">
-<h2 id="permissions-title">Grant share permissions</h2>
+<section class="permissions-guide" aria-label="Share permissions">
 <p class="hint">This grants the package account read access to NAS shares and read/write access to mounted USB shares. Results appear here.</p>
 <div class="toolbar"><button class="primary" id="run-permissions" type="button">Grant share permissions</button><span id="rights-feedback" role="status"></span></div>
 <pre id="rights-output" hidden tabindex="0"></pre>

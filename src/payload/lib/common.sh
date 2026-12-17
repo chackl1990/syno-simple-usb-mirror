@@ -141,6 +141,16 @@ write_usb_finish() {
     return 1
 }
 
+read_usb_finish() {
+    local marker="$1/.finish-mirror-$2.txt" stamp
+    [[ -f "$marker" && ! -L "$marker" ]] || return 1
+    IFS= read -r -n 21 stamp 2>/dev/null < "$marker" || :
+    stamp=${stamp%$'\r'}
+    [[ "$stamp" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2})-([0-9]{2})-([0-9]{2})-([0-9]{2})$ ]] || return 1
+    TZ=UTC0 date -d "${BASH_REMATCH[1]} ${BASH_REMATCH[2]}:${BASH_REMATCH[3]}:${BASH_REMATCH[4]}" \
+        '+%Y-%m-%d %H:%M:%S' 2>/dev/null
+}
+
 load_job() {
     [[ -f "$JOB/config" ]] || return 1
     {
@@ -149,13 +159,40 @@ load_job() {
     [[ "$KEY" =~ ^[a-z0-9]{32}$ && ${#SOURCES[@]} -gt 0 ]]
 }
 
+load_status() {
+    local first_line start_pattern='^\[([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})\] '
+    local -a lines
+    RUN_STATUS=never RUN_UPDATED= LAST_STARTED= LAST_SUCCESS=
+    mapfile -tn 4 lines 2>/dev/null < "$JOB/status" || return 0
+    RUN_STATUS=${lines[0]:-never}
+    RUN_UPDATED=${lines[1]:-}
+    LAST_STARTED=${lines[2]:-}
+    LAST_SUCCESS=${lines[3]:-}
+    if (( ${#lines[@]} == 2 )); then
+        # Older versions recorded the latest phase and logged the start internally.
+        if [[ "$RUN_STATUS" == success ]]; then LAST_SUCCESS=$RUN_UPDATED; fi
+        if IFS= read -r first_line 2>/dev/null < "$JOB/last.log" &&
+            [[ "$first_line" =~ $start_pattern ]]; then
+            LAST_STARTED=${BASH_REMATCH[1]}
+        fi
+    fi
+}
+
 write_status() {
-    local temporary
+    local temporary now RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS
+    load_status
+    now=$(date '+%Y-%m-%d %H:%M:%S') || return 1
+    if [[ "${2:-}" == start ]]; then LAST_STARTED=$now; fi
+    if [[ "$1" == success ]]; then LAST_SUCCESS=$now; fi
     temporary=$(mktemp "$JOB/status.XXXXXX") || return 1
-    if printf '%s\n%s\n' "$1" "$(date '+%Y-%m-%d %H:%M:%S')" > "$temporary" &&
+    if printf '%s\n' "$1" "$now" "$LAST_STARTED" "$LAST_SUCCESS" > "$temporary" &&
        mv -f -- "$temporary" "$JOB/status"; then
         return 0
     fi
     rm -f -- "$temporary"
     return 1
+}
+
+begin_run() {
+    rm -f -- "$JOB/worker" && : > "$JOB/last.log" && write_status waiting start
 }

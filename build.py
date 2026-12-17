@@ -2,6 +2,7 @@
 """Build the architecture-independent SynoSimpleUSBMirror SPK."""
 
 import argparse
+import base64
 import gzip
 import hashlib
 import io
@@ -21,7 +22,7 @@ def add_file(archive, name, data, mode=0o644):
     archive.addfile(entry, io.BytesIO(data))
 
 
-def add_tree(archive, directory, prefix):
+def add_tree(archive, directory, prefix, generated=None):
     entry = tarfile.TarInfo(prefix)
     entry.type = tarfile.DIRTYPE
     entry.mode = 0o755
@@ -31,10 +32,11 @@ def add_tree(archive, directory, prefix):
         if path.is_symlink():
             raise ValueError(f"Unexpected symbolic link: {path}")
         if path.is_dir():
-            add_tree(archive, path, name)
+            add_tree(archive, path, name, generated)
         elif path.is_file():
             is_executable = name.startswith(("bin/", "scripts/")) or path.suffix == ".cgi"
-            add_file(archive, name, path.read_bytes(), 0o755 if is_executable else 0o644)
+            data = generated[name] if generated and name in generated else path.read_bytes()
+            add_file(archive, name, data, 0o755 if is_executable else 0o644)
         else:
             raise ValueError(f"Unexpected file type: {path}")
 
@@ -49,11 +51,18 @@ def build(source, output_dir):
     if not re.fullmatch(r"\d+\.\d+\.\d+-\d+", version):
         raise ValueError("INFO does not specify a valid version.")
 
+    payload_source = source / "payload"
+    page = (payload_source / "lib/page.html").read_bytes().replace(b"@PACKAGE_VERSION@", version.encode())
+    style = re.search(rb"<style>(.*?)</style>", page, re.DOTALL)[1]
+    style_hash = base64.b64encode(hashlib.sha256(style).digest())
+    index = (payload_source / "ui/index.cgi").read_bytes().replace(b"@STYLE_HASH@", style_hash)
+    generated = {"lib/page.html": page, "ui/index.cgi": index}
+
     payload = io.BytesIO()
     with gzip.GzipFile(fileobj=payload, mode="wb", filename="", mtime=0) as compressed:
         with tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as pack:
             for name in ("bin", "lib", "ui"):
-                add_tree(pack, source / "payload" / name, name)
+                add_tree(pack, payload_source / name, name, generated)
     data = payload.getvalue()
     checksum = hashlib.md5(data).hexdigest()  # DSM SPK metadata uses this field.
     info = re.sub(r'^checksum=.*\n?', "", info, flags=re.MULTILINE).rstrip("\n")

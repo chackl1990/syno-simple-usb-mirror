@@ -55,7 +55,8 @@ json_string() {
     value=${value//\"/\\\"}
     for (( code = 1; code < 32; code++ )); do
         printf -v escaped '\\u%04x' "$code"
-        printf -v character '%b' "\\$(printf '%03o' "$code")"
+        printf -v character '%03o' "$code"
+        printf -v character '%b' "\\$character"
         value=${value//"$character"/"$escaped"}
     done
     printf '"%s"' "$value"
@@ -71,7 +72,8 @@ existing_job() {
 }
 
 send_list() {
-    local config id separator= status updated
+    local config id separator= RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS
+    local drive_found drive_completed
     headers '200 OK' 'application/json'
     printf '{"jobs":['
     for config in "$STATE"/jobs/*/config; do
@@ -79,19 +81,24 @@ send_list() {
         JOB=${config%/config}
         id=${JOB##*/}
         load_job || continue
-        status=never updated=
-        if [[ -f "$JOB/status" ]]; then
-            { IFS= read -r status; IFS= read -r updated; } < "$JOB/status"
-        fi
+        load_status
         if active; then
-            case "$status" in waiting|running|cancelling|finalizing) ;; *) status=waiting ;; esac
-        elif [[ "$status" == running || "$status" == waiting || "$status" == cancelling || "$status" == finalizing ]]; then
-            status=interrupted
+            case "$RUN_STATUS" in waiting|running|cancelling|finalizing) ;; *) RUN_STATUS=waiting ;; esac
+        else
+            case "$RUN_STATUS" in waiting|running|cancelling|finalizing) RUN_STATUS=interrupted ;; esac
+        fi
+        drive_found=false drive_completed=
+        if find_drive 2>/dev/null; then
+            drive_found=true
+            drive_completed=$(read_usb_finish "$DRIVE" "$KEY") || drive_completed=
         fi
         printf '%s{"id":' "$separator"; json_string "$id"
         printf ',"name":'; json_string "$NAME"
-        printf ',"status":'; json_string "$status"
-        printf ',"updated":'; json_string "$updated"
+        printf ',"status":'; json_string "$RUN_STATUS"
+        printf ',"updated":'; json_string "$RUN_UPDATED"
+        printf ',"lastStarted":'; json_string "$LAST_STARTED"
+        printf ',"lastSuccess":'; json_string "$LAST_SUCCESS"
+        printf ',"driveFound":%s,"driveCompleted":' "$drive_found"; json_string "$drive_completed"
         printf '}'
         separator=,
     done
@@ -181,8 +188,7 @@ start_job() {
     existing_job
     take_job || busy
     load_job || failed 'Could not read the job.'
-    rm -f -- "$JOB/worker" && : > "$JOB/last.log" &&
-        write_status waiting || failed 'Could not open the log.'
+    begin_run || failed 'Could not initialize the backup run.'
     if command -v setsid >/dev/null 2>&1; then
         nohup setsid "$TARGET/bin/run-backup" web "$ID" </dev/null >>"$JOB/last.log" 2>&1 &
     else

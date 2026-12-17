@@ -3,7 +3,7 @@
     "SYNO.SDS.SynoSimpleUSBMirror.Instance": {
       "type": "app",
       "title": "SynoSimpleUSBMirror",
-      "desc": "Mirror Synology shared folders to USB drives.",
+      "desc": "Mirror Synology shared folders to USB drives identified by a per-job key file.",
       "icon": "images/icon_{0}.png",
       "appWindow": "SYNO.SDS.SynoSimpleUSBMirror.MainWindow",
       "depend": ["SYNO.SDS.SynoSimpleUSBMirror.MainWindow"],

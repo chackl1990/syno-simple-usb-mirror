@@ -1,0 +1,118 @@
+#!/bin/bash
+source /var/packages/synosimpleusbmirror/target/lib/common.sh || exit 1
+
+mode=$1
+id=$2
+if [[ "$mode" == scheduled ]]; then
+    open_job "$2" && [[ -f "$JOB/config" ]] || exit 1
+    take_lifecycle -s && [[ -f "$ENABLED" ]] && take_job || exit 1
+    [[ -f "$JOB/config" ]] || exit 1
+    exec >>"$JOB/last.log" 2>&1
+    : > "$JOB/last.log" || exit 1
+else
+    open_job "$2" &&
+        [[ "$JOB/run.lock" -ef "/proc/$$/fd/9" && "$STATE/lifecycle.lock" -ef "/proc/$$/fd/7" ]] ||
+        exit 1
+fi
+
+if [[ "$mode" == scheduled || "$mode" == web ]]; then
+    # Use a dedicated process group for each run, including scheduled runs.
+    set -m
+    "$TARGET/bin/run-backup" worker "$id" &
+    child=$!
+    set +m
+    trap 'kill -TERM -- "-$child" 2>/dev/null || true; wait "$child"; exit 1' INT TERM
+    wait "$child"
+    exit "$?"
+fi
+[[ "$mode" == worker ]] || exit 1
+
+finish() {
+    local code=$1 result=${2:-error}
+    trap - INT TERM
+    if (( code == 0 )); then result=success; fi
+    write_status "$result" || printf '%s\n' 'Could not save status.'
+    rm -f -- "$JOB/worker"
+    exec 6>&-
+    if [[ "$result" != success ]]; then
+        local reason="Backup failed"
+        if [[ "$result" == cancelled ]]; then reason="Backup cancelled"; fi
+        /usr/syno/bin/synologset1 sys err 0x11100000 \
+            "SynoSimpleUSBMirror ERROR: $reason (${NAME:-$id}, Exit $code)" ||
+            printf '%s\n' 'Could not write the DSM error log entry.' >&2
+    elif [[ -x /usr/syno/bin/synodsmnotify ]]; then
+        /usr/syno/bin/synodsmnotify -c "$APP_ID" '@administrators' \
+            'synosimpleusbmirror:notification:title' "synosimpleusbmirror:notification:$result" ||
+            printf '%s\n' 'Could not send the DSM notification.'
+    fi
+    exit "$code"
+}
+
+abort_run() {
+    trap '' INT TERM
+    printf '%s\n' 'Backup cancelled.'
+    if [[ -e "/proc/$$/fd/5" ]]; then
+        printf '%s\n' 'Backup cancelled.' >&5
+    fi
+    if [[ -e "/proc/$$/fd/8" ]]; then
+        sync || printf '%s\n' 'Could not flush pending writes after cancellation.' >&2
+    fi
+    finish 130 cancelled
+}
+
+trap abort_run INT TERM
+write_status waiting || exit 1
+record_worker || finish 1
+load_job || finish 1
+printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$NAME"
+find_drive && cd -- "$DRIVE" || finish 1
+printf 'USB destination: %s\nWaiting for the USB drive lock.\n' "$DRIVE"
+take_drive || finish 1
+usb_valid "$DRIVE" && [[ "$DRIVE" -ef . ]] || finish 1
+stamp=$(date '+%Y-%m-%d-%H-%M-%S')
+if [[ -f ".mirror-log-$KEY/$stamp.log" ]]; then
+    sleep 1
+    stamp=$(date '+%Y-%m-%d-%H-%M-%S')
+fi
+if ! open_usb_log "$stamp" "$KEY"; then
+    echo 'Could not create the USB log.' >&2
+    finish 1
+fi
+write_status running || finish 1
+echo "USB log: $DRIVE/$USB_LOG_PATH"
+set -o pipefail
+{
+    printf 'Start: %s\nJob: %s\n' "$stamp" "$NAME"
+    "$TARGET/bin/mirror-backup" "$DRIVE" "$KEY" "${SOURCES[@]}"
+    mirror_status=$?
+    printf 'Copy pass finished (exit %s). Flushing pending writes.\n' "$mirror_status"
+    (( mirror_status == 0 ))
+} 2>&1 | tee -a /proc/self/fd/5
+result=$?
+exec 5>&-
+# Flush pending writes and, on success, persist the completion marker.
+# Cancellation and this transition use the same lock.
+take_control || finish 1
+IFS= read -r phase < "$JOB/status" || finish 1
+if [[ "$phase" == cancelling ]]; then abort_run; fi
+write_status finalizing || finish 1
+exec 6>&-
+echo 'Waiting for Linux to flush pending writes…'
+if ! sync; then
+    echo 'Could not flush pending writes.' >&2
+    result=1
+fi
+if ! usb_valid "$DRIVE" || [[ ! "$DRIVE" -ef . ]]; then
+    echo 'The USB drive became unavailable after flushing pending writes.' >&2
+    result=1
+fi
+if (( result == 0 )); then
+    if [[ -f ".drvky-mirror-$KEY" && ! -L ".drvky-mirror-$KEY" ]] &&
+        write_usb_finish "$KEY" && usb_valid "$DRIVE" && [[ "$DRIVE" -ef . ]]; then
+        echo 'Backup finished successfully. Pending writes and the completion marker were flushed.'
+    else
+        echo 'Could not write or flush the completion marker.' >&2
+        result=1
+    fi
+fi
+finish "$result"

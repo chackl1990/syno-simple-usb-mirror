@@ -1,0 +1,197 @@
+/bin/bash <<'SYNOSIMPLEUSBMIRROR_PERMISSIONS'
+#!/bin/bash
+# Grant DSM share permissions to SynoSimpleUSBMirror.
+export PATH=/usr/syno/sbin:/usr/syno/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C
+
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+
+case "${1:---apply}" in
+    --dry-run) apply=0 ;;
+    --apply) apply=1 ;;
+    *) die "Usage: $0 [--dry-run | --apply]" ;;
+esac
+(( $# <= 1 )) || die "Usage: $0 [--dry-run | --apply]"
+(( EUID == 0 )) || die "Run this script as root."
+
+for tool in synoshare stat id su; do
+    command -v "$tool" >/dev/null 2>&1 || die "System command is missing: $tool"
+done
+
+runner=/var/packages/synosimpleusbmirror/target/bin/run-backup
+[[ -f "$runner" ]] || die 'SynoSimpleUSBMirror is not installed.'
+account=$(stat -Lc '%U' "$runner") || die 'Could not identify the package account.'
+case "$account" in
+    synosimpleusbmirror|sc-synosimpleusbmirror) ;;
+    *) die "Unexpected package executable owner: $account" ;;
+esac
+uid=$(id -u "$account") || die "The package account $account is missing."
+[[ "$uid" =~ ^[0-9]+$ ]] && (( uid >= 100000 && uid <= 299999 )) ||
+    die "The account $account is outside the DSM package account UID range."
+
+share_list=$(synoshare --enum ALL) || die 'Could not list DSM shares.'
+declare -A usb_mounts=() handled_usb=() usb_by_share=() known_usb=() seen=()
+while IFS=' ' read -r mount_id parent_id device mount_root mount_path remainder; do
+    if [[ "$mount_path" =~ ^/volumeUSB[0-9]+/usbshare[0-9]*(-[0-9]+)?$ ]]; then
+        usb_mounts["$mount_path"]=1
+    fi
+done < /proc/self/mountinfo
+
+# DSM versions use different labels and delimiters.
+path_pattern='\[(/volume(USB)?[0-9]+/[^]]+)\]'
+registered() {
+    [[ -n "$1" && "$1" != -* && "$1" != */* && ! "$1" =~ [[:cntrl:]] ]] &&
+        synoshare --get "$1" >/dev/null 2>&1
+}
+
+while IFS= read -r share; do
+    if registered "$share"; then known_usb["$share"]=1; fi
+done <<< "$(synoshare --enum USB 2>/dev/null || true)"
+
+for mount_path in "${!usb_mounts[@]}"; do
+    mounted_shares=$(synoshare --enummnt "$mount_path" 2>/dev/null || true)
+    while IFS= read -r share; do
+        [[ "$share" =~ ^usbshare[0-9]*(-[0-9]+)?$ || ( -n "$share" && ${known_usb["$share"]+found} ) ]] || continue
+        registered "$share" || continue
+        if [[ -n "${usb_by_share["$share"]:-}" && "${usb_by_share["$share"]}" != "$mount_path" ]]; then
+            usb_by_share["$share"]=ambiguous
+        else
+            usb_by_share["$share"]="$mount_path"
+        fi
+        known_usb["$share"]=1
+    done <<< "$mounted_shares"
+done
+
+# A single DSM USB share can be matched to a single USB mount
+# even when --enummnt is unavailable.
+if (( ${#usb_mounts[@]} == 1 && ${#known_usb[@]} == 1 )); then
+    for share in "${!known_usb[@]}"; do
+        for mount_path in "${!usb_mounts[@]}"; do usb_by_share["$share"]="$mount_path"; done
+    done
+fi
+probe_access() {
+    local command
+    printf -v command 'set -- %q %q; %s' "$1" "$2" '
+        [[ -d "$1" && -r "$1" && -x "$1" ]] || exit 41
+        case "$2" in
+            RO) [[ ! -w "$1" ]] || exit 42 ;;
+            RW) [[ -w "$1" ]] || exit 43 ;;
+        esac
+    '
+    su -s /bin/bash -c "$command" "$account"
+}
+
+add_read_acl() {
+    local path="$1" current_acl entry="user:$account:allow:r-x---a-R-c--:fd--"
+    command -v synoacltool >/dev/null 2>&1 || return 1
+    [[ ! -L "$path" ]] || return 1
+    current_acl=$(synoacltool -get "$path" 2>/dev/null) || return 1
+    [[ "$current_acl" == *is_support_ACL* || "$current_acl" == *has_ACL* ]] || return 1
+    if [[ "$current_acl" != *"$entry"* ]]; then
+        synoacltool -add "$path" "$entry" >/dev/null || return 1
+    fi
+}
+
+failure=0
+count=0
+if (( ! apply )); then printf '%s\n' 'Preview. Use --apply to grant permissions.'; fi
+
+while IFS= read -r share; do
+    [[ -n "$share" && "$share" != -* && "$share" != *[[:cntrl:]]* ]] || continue
+    [[ ! ${seen["$share"]+found} ]] || continue
+    info=$(synoshare --get "$share" 2>/dev/null) || continue
+    seen["$share"]=1
+    share_path=
+    while IFS= read -r line; do
+        if [[ "$line" =~ $path_pattern ]]; then
+            share_path=${BASH_REMATCH[1]}
+            break
+        fi
+    done <<< "$info"
+
+    if [[ -z "$share_path" && -n "${usb_by_share["$share"]:-}" ]]; then
+        share_path=${usb_by_share["$share"]}
+    fi
+    if [[ -z "$share_path" && ! ${known_usb["$share"]+found} && "$share" != */* && "$share" != . && "$share" != .. ]]; then
+        for candidate in /volume[0-9]*/"$share"; do
+            [[ "$candidate" =~ ^/volume[0-9]+/[^/]+$ && -d "$candidate" ]] || continue
+            if [[ -n "$share_path" ]]; then
+                share_path=ambiguous
+                break
+            fi
+            share_path="$candidate"
+        done
+    fi
+
+    if [[ "$share_path" =~ ^/volume[0-9]+/.+$ && -d "$share_path" ]]; then
+        permission=RO
+        opposite=RW
+    elif [[ -n "$share_path" && ${usb_mounts["$share_path"]+found} && -d "$share_path" ]]; then
+        permission=RW
+        opposite=RO
+        handled_usb["$share_path"]=1
+    else
+        printf 'ERROR: %s (%s)\n' "$share" "${share_path:-share path could not be resolved}" >&2
+        failure=1
+        continue
+    fi
+
+    (( count += 1 ))
+    if (( ! apply )); then
+        printf '%s %s [%s]\n' "$permission" "$share" "$share_path"
+        continue
+    fi
+
+    # Remove conflicting entries for this account,
+    # then apply the requested permission.
+    synoshare --setuser "$share" NA - "$account" >/dev/null 2>&1 || true
+    synoshare --setuser "$share" "$opposite" - "$account" >/dev/null 2>&1 || true
+    if ! synoshare --setuser "$share" "$permission" + "$account" >/dev/null; then
+        printf 'ERROR: DSM rejected the permission change for %s.\n' "$share" >&2
+        failure=1
+        continue
+    fi
+
+    probe_access "$share_path" "$permission"
+    result=$?
+    if [[ "$permission" == RO && "$result" == 41 ]]; then
+        if add_read_acl "$share_path"; then
+            probe_access "$share_path" "$permission"
+            result=$?
+        fi
+    fi
+    case "$result" in
+        0) ;;
+        41) printf 'ERROR: %s (%s): The package account cannot read or enter the share root.\n' "$share" "$share_path" >&2 ;;
+        42) printf 'ERROR: %s (%s): The package account can still write. Check group or inherited ACL permissions.\n' "$share" "$share_path" >&2 ;;
+        43) printf 'ERROR: %s (%s): The package account cannot write to the USB share root.\n' "$share" "$share_path" >&2 ;;
+        *) printf 'ERROR: %s (%s): Access check as %s failed (exit %s).\n' "$share" "$share_path" "$account" "$result" >&2 ;;
+    esac
+    if (( result != 0 )); then failure=1; fi
+    recycle="$share_path/#recycle"
+    if [[ "$permission" == RO && -d "$recycle" && ! -L "$recycle" ]]; then
+        probe_access "$recycle" RO
+        recycle_result=$?
+        if (( recycle_result == 41 )) && add_read_acl "$recycle"; then
+            probe_access "$recycle" RO
+            recycle_result=$?
+        fi
+        case "$recycle_result" in
+            0) ;;
+            41) printf 'ERROR: %s: The package account cannot read or enter the DSM Recycle Bin.\n' "$recycle" >&2 ;;
+            42) printf 'ERROR: %s: The package account still has write access to the DSM Recycle Bin.\n' "$recycle" >&2 ;;
+            *) printf 'ERROR: %s: DSM Recycle Bin access check failed (exit %s).\n' "$recycle" "$recycle_result" >&2 ;;
+        esac
+        if (( recycle_result != 0 )); then failure=1; fi
+    fi
+done < <(printf '%s\n' "$share_list" "${!known_usb[@]}")
+
+for share_path in "${!usb_mounts[@]}"; do
+    if [[ ! ${handled_usb["$share_path"]+found} ]]; then
+        printf 'ERROR: No matching DSM share was found for %s.\n' "$share_path" >&2
+        failure=1
+    fi
+done
+(( count > 0 )) || die 'No matching NAS or USB share was found.'
+exit "$failure"
+SYNOSIMPLEUSBMIRROR_PERMISSIONS

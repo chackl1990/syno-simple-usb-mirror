@@ -1,0 +1,57 @@
+#!/bin/bash
+source /var/packages/synosimpleusbmirror/target/lib/common.sh || exit 1
+DRIVE=$1
+KEY=$2
+shift 2
+RSYNC_OPTIONS=(
+    -rlt
+    --no-inc-recursive
+    --modify-window=2
+    --no-perms
+    --no-owner
+    --no-group
+    --omit-dir-times
+    --exclude='@eaDir/'
+    --8-bit-output
+    --itemize-changes
+    --human-readable
+    --stats
+)
+
+check_drive() {
+    local marker="./.drvky-mirror-$KEY"
+    usb_valid "$DRIVE" && [[ "$DRIVE" -ef . && -f "$marker" && ! -L "$marker" ]]
+}
+
+check_drive || { echo 'The USB drive or its key file changed.' >&2; exit 1; }
+errors=0
+for source in "$@"; do
+    folder=${source##*/}
+    destination="./$folder"
+    printf '\nSource: %s\nDestination: %s/%s\n' "$source" "$DRIVE" "$folder"
+    if ! source_valid "$source" || [[ -L "$destination" ]] || ! check_drive ||
+        ! mkdir -p -- "$destination"; then
+        echo 'The source or destination is unavailable.'
+        (( errors += 1 ))
+        continue
+    fi
+    if ! (
+        cd -- "$destination" || exit 1
+        [[ "$DRIVE/$folder" -ef . && ! -L "$DRIVE/$folder" ]] || exit 1
+        source_id=$(stat -Lc '%d:%i' "$source") || exit 1
+        echo 'Copying'
+        rsync "${RSYNC_OPTIONS[@]}" -- "$source/" ./ || exit 1
+        marker="$DRIVE/.drvky-mirror-$KEY"
+        usb_valid "$DRIVE" && [[ "$DRIVE" -ef .. && "$DRIVE/$folder" -ef . &&
+            ! -L "$DRIVE/$folder" && -f "$marker" && ! -L "$marker" ]] &&
+            source_valid "$source" && [[ "$(stat -Lc '%d:%i' "$source")" == "$source_id" ]] || exit 1
+        echo 'Removing files absent from the source'
+        rsync "${RSYNC_OPTIONS[@]}" --delete-after -- "$source/" ./
+    ); then
+        echo 'Mirror pass failed.'
+        (( errors += 1 ))
+    fi
+done
+check_drive || exit 1
+(( errors == 0 )) || exit 1
+exit 0

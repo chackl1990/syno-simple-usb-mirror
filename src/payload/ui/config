@@ -1,0 +1,22 @@
+{
+  "SynoSimpleUSBMirror.js": {
+    "SYNO.SDS.SynoSimpleUSBMirror.Instance": {
+      "type": "app",
+      "title": "SynoSimpleUSBMirror",
+      "desc": "Mirror Synology shared folders to USB drives.",
+      "icon": "images/icon_{0}.png",
+      "appWindow": "SYNO.SDS.SynoSimpleUSBMirror.MainWindow",
+      "depend": ["SYNO.SDS.SynoSimpleUSBMirror.MainWindow"],
+      "allowMultiInstance": false,
+      "allowStandalone": false,
+      "allUsers": false,
+      "texts": "texts",
+      "preloadTexts": ["notification:title", "notification:success", "notification:error"]
+    },
+    "SYNO.SDS.SynoSimpleUSBMirror.MainWindow": {
+      "type": "lib",
+      "title": "SynoSimpleUSBMirror",
+      "icon": "images/icon_{0}.png"
+    }
+  }
+}

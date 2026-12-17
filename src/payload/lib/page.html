@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SynoSimpleUSBMirror</title>
+<link rel="icon" href="images/icon_32.png">
+<script src="assets/schedule.js" defer></script>
+<script src="assets/rights.js" defer></script>
+<script src="assets/usbmirror.js" defer></script>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#253044;background:white;font:14px system-ui,sans-serif}
+main{padding:18px}
+header,.toolbar,.dialog-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:14px}
+h1,h2,p{margin:0}
+h1{font-size:20px}h2{font-size:16px}
+small,.hint{color:#5d6879}
+button,input,textarea,select{font:inherit}
+button{color:#26354d;background:#f2f5fa;border:1px solid #d5deeb;border-radius:4px;padding:6px 12px;cursor:pointer}
+button.primary{color:white;background:#1675c5;border-color:#1675c5}
+button:disabled{opacity:.55;cursor:default}
+button:hover:enabled{filter:brightness(.94)}
+:focus-visible{outline:2px solid #1675c5;outline-offset:2px}
+.table{overflow:auto;margin-top:12px}
+table{width:100%;border-collapse:collapse;text-align:left}
+th{background:#f3f6fa;font-weight:600}
+th,td{padding:9px 10px;border-bottom:1px solid #dde4ee}
+td:first-child{overflow-wrap:anywhere;min-width:105px}
+.row-actions{display:flex;gap:4px;flex-wrap:wrap}
+.row-actions button{padding:4px 8px}
+[data-state=running]{color:#1663a5}[data-state=error],[data-state=interrupted],#feedback[data-error=true]{color:#a52527}
+[data-state=success]{color:#13734c}
+#feedback{min-height:20px;margin-top:8px}
+#counts{font-weight:600}
+#share-overview{margin-top:16px;border:1px solid #dce5f0;padding:10px 12px}
+#share-overview summary{cursor:pointer;font-weight:600}
+#share-list{margin:8px 0 0;padding-left:22px;max-height:160px;overflow:auto;overflow-wrap:anywhere}
+.permissions-guide{display:grid;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid #dce5f0}
+.permissions-guide textarea{width:100%;resize:vertical;font:12px ui-monospace,monospace;padding:8px;border:1px solid #aebdd0;background:#f5f7fb}
+#logbar{margin-top:16px;display:flex;justify-content:space-between;align-items:center}
+pre{margin:8px 0 0;background:#f5f7fb;padding:12px;border:1px solid #dce5f0;min-height:120px;max-height:46vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+dialog{color:inherit;border:1px solid #b9c9de;border-radius:6px;padding:18px;width:min(540px,95vw);max-height:90vh;overflow:auto}
+dialog::backdrop{background:#1b2c4962}
+dialog form{display:grid;gap:9px}
+dialog label{font-weight:550}
+dialog input:not([type=checkbox]),dialog select,dialog textarea{width:100%;border:1px solid #aebdd0;border-radius:4px;padding:6px}
+dialog textarea{resize:vertical}
+fieldset{border:1px solid #d5deeb;max-height:210px;overflow:auto}
+fieldset label{display:block;font-weight:400;padding:3px}
+.dialog-actions{justify-content:flex-end;margin-top:8px}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1>SynoSimpleUSBMirror</h1><small>Mirror Synology shared folders to USB drives.</small></div><div class="toolbar"><button id="refresh">Refresh</button><button class="primary" id="new">Create backup</button></div></header>
+<p id="counts" aria-live="polite"></p>
+<p id="feedback" role="status">Connecting to DSM…</p>
+<div class="table"><table><thead><tr><th>Job</th><th>Status</th><th>Updated</th><th>Actions</th></tr></thead><tbody id="jobs"></tbody></table></div>
+<details id="share-overview">
+<summary>NAS shared folders</summary>
+<ul id="share-list"><li>Expand to load shared folders.</li></ul>
+<section class="permissions-guide" aria-labelledby="permissions-title">
+<h2 id="permissions-title">Grant share permissions</h2>
+<p class="hint">This grants the package account read access to NAS shares and read/write access to mounted USB shares. Results appear here.</p>
+<div class="toolbar"><button class="primary" id="run-permissions" type="button">Grant share permissions</button><span id="rights-feedback" role="status"></span></div>
+<pre id="rights-output" hidden tabindex="0"></pre>
+<details id="manual-permissions">
+<summary>Run the script manually</summary>
+<p>In DSM Task Scheduler, create a <strong>User-defined script</strong> task as <code>root</code>. Paste the script into the task settings and run the task.</p>
+<textarea id="permissions-script" rows="10" readonly aria-label="Root script for share permissions"></textarea>
+<div class="toolbar"><button id="copy-permissions" type="button" disabled>Copy script</button><span id="permissions-feedback" role="status"></span></div>
+</details>
+</section>
+</details>
+<section id="logpanel" hidden><div id="logbar"><h2 id="logtitle">Log</h2><button id="closelog">Close</button></div><pre id="log" tabindex="0"></pre></section>
+</main>
+<dialog id="editor">
+<form id="settings">
+<h2 id="edit-title">Create backup</h2>
+<label for="name">Name</label><input id="name" maxlength="160" required>
+<label for="key">FILEKEY</label><input id="key" pattern="[a-z0-9]{32}" minlength="32" maxlength="32" spellcheck="false" autocomplete="off" required>
+<span class="hint">Use exactly 32 lowercase letters or digits.</span>
+<fieldset id="sources"><legend>Source shares</legend></fieldset>
+<p class="hint">Selected shares are mirrored directly to the USB root. Files removed from a source are also removed from its mirror folder.</p>
+<div class="dialog-actions"><button type="button" data-close="editor">Cancel</button><button class="primary">Save</button></div>
+<p id="edit-error" role="alert"></p>
+</form>
+</dialog>
+<dialog id="marker">
+<form id="markerform">
+<h2>Create USB key file</h2>
+<code id="markername"></code>
+<label for="drive">USB drive</label><select id="drive" required></select>
+<div class="dialog-actions"><button type="button" data-close="marker">Cancel</button><button class="primary">Create</button></div>
+<p id="marker-error" role="alert"></p>
+</form>
+</dialog>
+<dialog id="schedule">
+<form id="schedule-form" autocomplete="off">
+<h2>Schedule in DSM Task Scheduler</h2>
+<p id="schedule-job"></p>
+<label><input id="schedule-enabled" type="checkbox" checked> Enable schedule</label>
+<label for="schedule-time">Start time (NAS time)</label>
+<input id="schedule-time" type="time" value="02:00" required>
+<fieldset id="schedule-days"><legend>Days of the week</legend>
+<label><input type="checkbox" value="1" checked> Monday</label>
+<label><input type="checkbox" value="2" checked> Tuesday</label>
+<label><input type="checkbox" value="3" checked> Wednesday</label>
+<label><input type="checkbox" value="4" checked> Thursday</label>
+<label><input type="checkbox" value="5" checked> Friday</label>
+<label><input type="checkbox" value="6" checked> Saturday</label>
+<label><input type="checkbox" value="0" checked> Sunday</label>
+</fieldset>
+<label for="schedule-password">Password for your DSM account</label>
+<input id="schedule-password" type="password" autocomplete="off" required>
+<p class="hint">DSM confirms task changes over HTTPS.</p>
+<p id="schedule-message" role="status"></p>
+<div class="dialog-actions">
+<button type="button" id="schedule-remove" hidden>Remove schedule</button>
+<button type="button" data-close="schedule">Close</button>
+<button id="schedule-save" class="primary">Save schedule</button>
+</div>
+</form>
+</dialog>
+<dialog id="rights-dialog">
+<form id="rights-form" autocomplete="off">
+<h2>Grant share permissions</h2>
+<p>DSM creates a temporary root task to grant the package account access to all detected NAS and USB shares.</p>
+<label for="rights-password">Password for your DSM account</label>
+<input id="rights-password" type="password" autocomplete="off" required>
+<div class="dialog-actions">
+<button type="button" data-close="rights-dialog">Cancel</button>
+<button id="rights-confirm" class="primary">Confirm and run</button>
+</div>
+</form>
+</dialog>
+</body>
+</html>

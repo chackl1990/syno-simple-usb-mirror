@@ -1,0 +1,262 @@
+#!/bin/bash
+
+headers() {
+    printf 'Status: %s\r\nContent-Type: %s; charset=utf-8\r\n' "$1" "$2"
+    printf 'Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\r\n'
+}
+
+respond() {
+    headers "$1" 'text/plain'
+    printf '%s\n' "$2"
+    exit 0
+}
+
+# Authenticate every request through the active DSM session.
+# The custom header restricts browser requests to the same origin.
+if [[ "${HTTP_X_USB_MIRROR_REQUEST:-}" != 1 ||
+      ( -n "${HTTP_SEC_FETCH_SITE:-}" && "$HTTP_SEC_FETCH_SITE" != same-origin ) ]]; then
+    respond '403 Forbidden' 'Open SynoSimpleUSBMirror from DSM.'
+fi
+AUTHENTICATE='/usr/syno/synoman/webman/modules/authenticate.cgi'
+SESSION_TOKEN="${HTTP_X_SYNO_TOKEN:-}"
+if [[ -n "$SESSION_TOKEN" && ! "$SESSION_TOKEN" =~ ^[a-zA-Z0-9._~+/-]+=*$ ]]; then
+    respond '401 Unauthorized' 'Invalid DSM session token.'
+fi
+AUTH_QUERY=
+if [[ -n "$SESSION_TOKEN" ]]; then
+    encoded=${SESSION_TOKEN//+/%2B}
+    encoded=${encoded//\//%2F}
+    encoded=${encoded//=/%3D}
+    AUTH_QUERY="SynoToken=$encoded"
+fi
+# Forward the original cookies and client IP to the DSM login checker.
+# Keep the token in the header and the local check process environment.
+DSM_USER=$(REQUEST_METHOD=GET CONTENT_LENGTH=0 QUERY_STRING="$AUTH_QUERY" \
+    REQUEST_URI="/webman/3rdparty/synosimpleusbmirror/api.cgi?${AUTH_QUERY}" \
+    "$AUTHENTICATE" </dev/null 2>/dev/null) ||
+    respond '401 Unauthorized' 'Could not verify the DSM session. Reopen the app from the DSM main menu.'
+unset HTTP_COOKIE HTTP_X_SYNO_TOKEN SESSION_TOKEN AUTH_QUERY encoded
+if [[ -z "$DSM_USER" || "$DSM_USER" == *$'\n'* ]]; then
+    respond '401 Unauthorized' 'Sign in to DSM and reopen the app.'
+fi
+GROUPS_LIST=$(/usr/bin/id -Gn -- "$DSM_USER" 2>/dev/null)
+if [[ " $GROUPS_LIST " != *' administrators '* ]]; then
+    respond '403 Forbidden' 'Only DSM administrators can manage backup jobs.'
+fi
+
+source /var/packages/synosimpleusbmirror/target/lib/common.sh ||
+    respond '503 Service Unavailable' 'The package is unavailable.'
+take_lifecycle -s && [[ -f "$ENABLED" ]] ||
+    respond '503 Service Unavailable' 'The package is starting or stopped.'
+
+json_string() {
+    local value=$1 code character escaped
+    value=${value//\\/\\\\}
+    value=${value//\"/\\\"}
+    for (( code = 1; code < 32; code++ )); do
+        printf -v escaped '\\u%04x' "$code"
+        printf -v character '%b' "\\$(printf '%03o' "$code")"
+        value=${value//"$character"/"$escaped"}
+    done
+    printf '"%s"' "$value"
+}
+
+bad() { respond '400 Bad Request' "$1"; }
+busy() { respond '409 Conflict' 'This job is being edited, is running, or is queued.'; }
+failed() { respond '500 Internal Server Error' "$1"; }
+
+existing_job() {
+    open_job "$ID" && [[ -f "$JOB/config" ]] ||
+        respond '404 Not Found' 'Job not found.'
+}
+
+send_list() {
+    local config id separator= status updated
+    headers '200 OK' 'application/json'
+    printf '{"jobs":['
+    for config in "$STATE"/jobs/*/config; do
+        [[ -f "$config" ]] || continue
+        JOB=${config%/config}
+        id=${JOB##*/}
+        load_job || continue
+        status=never updated=
+        if [[ -f "$JOB/status" ]]; then
+            { IFS= read -r status; IFS= read -r updated; } < "$JOB/status"
+        fi
+        if active; then
+            case "$status" in waiting|running|cancelling|finalizing) ;; *) status=waiting ;; esac
+        elif [[ "$status" == running || "$status" == waiting || "$status" == cancelling || "$status" == finalizing ]]; then
+            status=interrupted
+        fi
+        printf '%s{"id":' "$separator"; json_string "$id"
+        printf ',"name":'; json_string "$NAME"
+        printf ',"status":'; json_string "$status"
+        printf ',"updated":'; json_string "$updated"
+        printf '}'
+        separator=,
+    done
+    printf ']}\n'
+}
+
+send_choices() {
+    local item separator=
+    headers '200 OK' 'application/json'
+    printf '{"sources":['
+    for item in /volume[0-9]*/*; do
+        source_visible "$item" || continue
+        printf '%s{"path":' "$separator"
+        json_string "$item"
+        if source_valid "$item"; then printf ',"readable":true}'; else printf ',"readable":false}'; fi
+        separator=,
+    done
+    printf '],"drives":['
+    separator=
+    for item in /volumeUSB*/usbshare*; do
+        usb_valid "$item" || continue
+        printf '%s' "$separator"; json_string "$item"; separator=,
+    done
+    printf ']}\n'
+}
+
+read_body() {
+    local length="${CONTENT_LENGTH:-}"
+    [[ "${CONTENT_TYPE:-}" == text/plain* && "$length" =~ ^[0-9]{1,6}$ ]] ||
+        bad 'Invalid request.'
+    (( 10#$length > 0 && 10#$length <= 65536 )) || bad 'Invalid request length.'
+    IFS= read -r -N "$((10#$length))" BODY || bad 'Incomplete request.'
+}
+
+save() {
+    local source folder temporary
+    local -A selected=()
+    local -a lines
+    read_body
+    mapfile -t lines <<< "$BODY"
+    NAME=${lines[0]}
+    KEY=${lines[1]}
+    SOURCES=("${lines[@]:2}")
+    [[ -n "$NAME" && ${#NAME} -le 240 && ! "$NAME" =~ [[:cntrl:]] &&
+        "$KEY" =~ ^[a-z0-9]{32}$ && ${#SOURCES[@]} -gt 0 ]] ||
+        bad 'A name, a 32-character FILEKEY, and at least one source share are required.'
+    for source in "${SOURCES[@]}"; do
+        source_valid "$source" || bad 'At least one source is unavailable or unreadable.'
+        folder=${source##*/}
+        [[ ! ${selected["$folder"]+yes} ]] || bad 'Two selected shares have the same destination name.'
+        selected["$folder"]=1
+    done
+    if [[ -z "$ID" ]]; then
+        ID=$(random_key) && open_job "$ID" && mkdir -- "$JOB" || failed 'Could not create the job.'
+    else
+        existing_job
+    fi
+    take_job || busy
+    temporary=$(mktemp "$JOB/config.XXXXXX") || failed 'Could not open the file.'
+    if ! { printf '%s\n' "$NAME" "$KEY" "${SOURCES[@]}"; } > "$temporary" ||
+        ! mv -f -- "$temporary" "$JOB/config"; then
+        rm -f -- "$temporary"
+        failed 'Could not save the job.'
+    fi
+    respond '200 OK' "$ID"
+}
+
+create_marker() {
+    read_body
+    existing_job
+    take_job || busy
+    load_job || failed 'Could not read the job.'
+    usb_valid "$BODY" && cd -- "$BODY" || bad 'Select a connected USB drive.'
+    take_drive -n || respond '409 Conflict' 'This USB drive is in use.'
+    usb_valid "$BODY" && [[ "$BODY" -ef . ]] || bad 'The USB drive changed.'
+    if [[ ! -L ".drvky-mirror-$KEY" && -f ".drvky-mirror-$KEY" ]]; then
+        respond '200 OK' 'The key file already exists.'
+    fi
+    [[ ! -e ".drvky-mirror-$KEY" && ! -L ".drvky-mirror-$KEY" ]] ||
+        bad 'Another item already uses this file name.'
+    (set -o noclobber; : > ".drvky-mirror-$KEY") ||
+        failed 'Could not create the key file. Check USB write permissions.'
+    respond '200 OK' 'Key file created.'
+}
+
+start_job() {
+    existing_job
+    take_job || busy
+    load_job || failed 'Could not read the job.'
+    rm -f -- "$JOB/worker" && : > "$JOB/last.log" &&
+        write_status waiting || failed 'Could not open the log.'
+    if command -v setsid >/dev/null 2>&1; then
+        nohup setsid "$TARGET/bin/run-backup" web "$ID" </dev/null >>"$JOB/last.log" 2>&1 &
+    else
+        nohup "$TARGET/bin/run-backup" web "$ID" </dev/null >>"$JOB/last.log" 2>&1 &
+    fi
+    respond '202 Accepted' 'Backup requested.'
+}
+
+stop_job() {
+    local pid started phase
+    existing_job
+    take_control || failed 'Could not open the job to cancel it.'
+    active || respond '409 Conflict' 'This backup has already stopped.'
+    IFS= read -r phase < "$JOB/status" || failed 'Could not read the status.'
+    case "$phase" in
+        cancelling) respond '202 Accepted' 'Cancellation has already been requested.' ;;
+        finalizing) respond '409 Conflict' 'The backup is already finalizing and flushing pending writes.' ;;
+        waiting|running) ;;
+        *) respond '409 Conflict' 'This backup is already stopping.' ;;
+    esac
+    read -r pid started < "$JOB/worker" 2>/dev/null &&
+        proc_identity "$pid" && [[ "$PROC_GROUP" == "$pid" && "$PROC_START" == "$started" &&
+        "$JOB/run.lock" -ef "/proc/$pid/fd/9" ]] ||
+        respond '409 Conflict' 'The backup process group is still starting.'
+
+    write_status cancelling || failed 'Could not save cancellation status.'
+    if ! kill -TERM -- "-$pid" 2>/dev/null; then
+        if active; then write_status "$phase"; fi
+        respond '409 Conflict' 'Could not signal the backup process.'
+    fi
+    respond '202 Accepted' 'Cancellation requested.'
+}
+
+ACTION=${QUERY_STRING%%=*}
+ID=
+[[ "$QUERY_STRING" != *=* ]] || ID=${QUERY_STRING#*=}
+case "${REQUEST_METHOD:-}:$ACTION" in
+    GET:list) send_list ;;
+    GET:choices) send_choices ;;
+    GET:key)
+        key=$(random_key) || failed 'Could not generate a FILEKEY.'
+        respond '200 OK' "$key"
+        ;;
+    GET:edit)
+        existing_job
+        load_job || failed 'Could not load the job.'
+        headers '200 OK' 'text/plain'
+        printf '%s\n' "$NAME" "$KEY" "${SOURCES[@]}"
+        ;;
+    GET:log)
+        existing_job
+        headers '200 OK' 'text/plain'
+        [[ ! -f "$JOB/last.log" ]] || tail -c 131072 -- "$JOB/last.log"
+        ;;
+    GET:rights-result)
+        [[ "$ID" =~ ^[a-f0-9]{32}$ ]] || bad 'Invalid run ID.'
+        [[ -f "$STATE/rights/$ID.result" ]] || respond '404 Not Found' 'The run has no result yet.'
+        headers '200 OK' 'text/plain'
+        cat -- "$STATE/rights/$ID.result"
+        ;;
+    POST:rights-clear)
+        [[ "$ID" =~ ^[a-f0-9]{32}$ ]] || bad 'Invalid run ID.'
+        rm -f -- "$STATE/rights/$ID.result" || failed 'Could not remove the result file.'
+        respond '200 OK' ''
+        ;;
+    POST:save) save ;;
+    POST:marker) create_marker ;;
+    POST:start) start_job ;;
+    POST:stop) stop_job ;;
+    POST:delete)
+        existing_job
+        take_job || busy
+        rm -rf -- "$JOB" || failed 'Could not delete the job.'
+        respond '200 OK' 'Job deleted.'
+        ;;
+    *) respond '404 Not Found' 'Unknown action.' ;;
+esac

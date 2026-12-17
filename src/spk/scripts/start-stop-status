@@ -1,0 +1,20 @@
+#!/bin/bash
+source /var/packages/synosimpleusbmirror/target/lib/common.sh || exit 1
+case "$1" in
+    prestart) exit 0 ;;
+    start)
+        mkdir -p -- "$STATE/jobs" "$STATE/locks" && take_lifecycle && touch "$ENABLED"
+        ;;
+    status) [[ -f "$ENABLED" ]] && exit 0; exit 3 ;;
+    prestop|stop)
+        [[ -d "$STATE" ]] || exit 0
+        if ! take_lifecycle; then
+            if [[ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]]; then
+                printf '%s\n' 'Backups are still running or queued.' > "$SYNOPKG_TEMP_LOGFILE"
+            fi
+            exit 1
+        fi
+        if [[ "$1" == stop ]]; then rm -f -- "$ENABLED"; fi
+        ;;
+    *) exit 1 ;;
+esac

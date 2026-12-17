@@ -1,0 +1,12 @@
+#!/bin/bash
+
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin:/usr/syno/bin:/usr/syno/sbin
+for dependency in rsync flock nohup od stat sync; do
+    if ! command -v "$dependency" >/dev/null 2>&1; then
+        if [[ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]]; then
+            printf 'Required system command is missing: %s\n' "$dependency" > "$SYNOPKG_TEMP_LOGFILE"
+        fi
+        exit 1
+    fi
+done
+exit 0

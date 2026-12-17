@@ -1,0 +1,4 @@
+[notification]
+title="SynoSimpleUSBMirror"
+success="The USB backup completed successfully."
+error="The USB backup ended with errors. Open SynoSimpleUSBMirror and review the log."

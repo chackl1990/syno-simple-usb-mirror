@@ -1,0 +1,14 @@
+[
+  {
+    "step_title": "SynoSimpleUSBMirror",
+    "items": [
+      {
+        "type": "multiselect",
+        "desc": "Delete app backup jobs and local logs. USB data is kept.",
+        "subitems": [
+          {"key": "wizard_delete_mirror_settings", "desc": "Delete app settings", "defaultValue": false}
+        ]
+      }
+    ]
+  }
+]

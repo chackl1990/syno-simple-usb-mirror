@@ -1,0 +1,8 @@
+#!/bin/bash
+source /var/packages/synosimpleusbmirror/target/lib/common.sh || exit 1
+[[ -d "$STATE" ]] || exit 0
+take_lifecycle || exit 1
+rm -f -- "$ENABLED" || exit 1
+if [[ "${SYNOPKG_PKG_STATUS:-}" == UNINSTALL && "${wizard_delete_mirror_settings:-}" == true ]]; then
+    rm -rf -- "$STATE/jobs" "$STATE/locks" "$STATE/rights"
+fi

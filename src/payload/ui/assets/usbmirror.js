@@ -187,7 +187,8 @@ function render(jobs) {
     state.textContent = labels[job.status] || job.status;
     if (job.status === 'warning') {
       if (job.warning === 'space' || job.warning === 'both') {
-        state.appendChild(document.createElement('small')).textContent = 'USB usage exceeded 90% at backup completion.';
+        state.appendChild(document.createElement('small')).textContent =
+          `USB usage exceeded ${job.warningThreshold}% at backup completion.`;
       }
       if (job.warning !== 'space') {
         state.appendChild(document.createElement('small')).textContent = 'USB check and repair skipped. Required tool unavailable.';
@@ -198,7 +199,9 @@ function render(jobs) {
     }
     state.dataset.state = job.status;
     drive.className = 'drive-status';
-    if (job.status === 'checking' && !job.driveFound) {
+    if (job.driveConflict) {
+      drive.textContent = 'Multiple matching drives. Connect only one at a time.';
+    } else if (job.status === 'checking' && !job.driveFound) {
       drive.textContent = 'Offline for check';
     } else if (job.driveCompleted) {
       drive.replaceChildren('Last completed ', timestamp(job.driveCompleted));
@@ -209,7 +212,8 @@ function render(jobs) {
     [read.textContent, write.textContent] = usbRates(job);
     usage.className = free.className = 'capacity';
     usage.textContent = job.usbSpace?.usage ?? '—';
-    usage.dataset.high = Boolean(job.usbSpace?.over90);
+    usage.dataset.high = Boolean(job.usbSpace?.overLimit);
+    usage.title = job.spaceThreshold === 100 ? 'Space warnings off' : `Warn above ${job.spaceThreshold}%`;
     free.textContent = formatFreeSpace(job.usbSpace?.freeBytes);
     started.replaceChildren(job.lastStarted ? timestamp(job.lastStarted) : '—');
     success.replaceChildren(job.lastSuccess ? timestamp(job.lastSuccess) : '—');
@@ -355,6 +359,7 @@ async function edit(id = '') {
   $('key').value = key;
   $('delete-first').checked = options[0] === '1';
   $('check-usb').checked = options[1] === '1';
+  $('space-threshold').value = options[2] ?? $('space-threshold').defaultValue;
   originalCheckKey = $('check-usb').checked ? key : '';
   updateCheckFields();
   $('edit-error').textContent = '';
@@ -477,7 +482,8 @@ $('settings').onsubmit = async (event) => {
     const name = $('name').value;
     const key = $('key').value;
     const check = $('check-usb').checked;
-    const options = `options=${Number($('delete-first').checked)},${Number(check)}`;
+    const threshold = $('space-threshold').valueAsNumber;
+    const options = `options=${Number($('delete-first').checked)},${Number(check)},${threshold}`;
     const body = [name, key, options, ...sources].join('\n');
     let id = editId;
     if (check || originalCheckKey) {
@@ -616,6 +622,7 @@ for (const button of document.querySelectorAll('[data-close]')) {
     if (button.dataset.close !== 'schedule' || !scheduleBusy) $(button.dataset.close).close();
   };
 }
+$('help').onclick = () => $('help-dialog').showModal();
 $('new').onclick = () => edit().catch((error) => feedback(error.message, true));
 $('refresh').onclick = () => {
   void refresh();

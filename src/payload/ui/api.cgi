@@ -89,7 +89,7 @@ send_usb_io() {
 }
 
 send_list() {
-    local config id separator='' RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS RUN_WARNING
+    local config id separator='' RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS RUN_WARNING RUN_WARNING_THRESHOLD
     local drive_found drive_completed current
     headers '200 OK' 'application/json'
     printf '{"jobs":['
@@ -112,7 +112,11 @@ send_list() {
         printf '%s{"id":' "$separator"; json_string "$id"
         printf ',"name":'; json_string "$NAME"
         printf ',"status":'; json_string "$RUN_STATUS"
-        if [[ "$RUN_STATUS" == warning ]]; then printf ',"warning":'; json_string "$RUN_WARNING"; fi
+        printf ',"spaceThreshold":%s' "$SPACE_THRESHOLD"
+        if [[ "$RUN_STATUS" == warning ]]; then
+            printf ',"warning":'; json_string "$RUN_WARNING"
+            if [[ -n "$RUN_WARNING_THRESHOLD" ]]; then printf ',"warningThreshold":%s' "$RUN_WARNING_THRESHOLD"; fi
+        fi
         if [[ "$CHECK_USB" == 1 ]]; then printf ',"checkUsb":true'; fi
         if [[ "$RUN_STATUS" == running ]] &&
             IFS= read -r current 2>/dev/null < "$JOB/current-source" &&
@@ -123,11 +127,12 @@ send_list() {
         printf ',"lastStarted":'; json_string "$LAST_STARTED"
         printf ',"lastSuccess":'; json_string "$LAST_SUCCESS"
         printf ',"driveFound":%s,"driveCompleted":' "$drive_found"; json_string "$drive_completed"
+        if [[ "$DRIVE_CONFLICT" == true ]]; then printf ',"driveConflict":true'; fi
         if [[ "$drive_found" == true ]]; then
             send_usb_io
-            if read_usb_space "$DRIVE" "$DRIVE_MOUNT_ID"; then
-                printf ',"usbSpace":{"usage":"%s","freeBytes":%s,"over90":%s}' \
-                    "$USB_USAGE" "$USB_FREE_BYTES" "$USB_OVER_90"
+            if read_usb_space "$DRIVE" "$DRIVE_MOUNT_ID" "$SPACE_THRESHOLD"; then
+                printf ',"usbSpace":{"usage":"%s","freeBytes":%s,"overLimit":%s}' \
+                    "$USB_USAGE" "$USB_FREE_BYTES" "$USB_OVER_LIMIT"
             fi
         fi
         printf '}'
@@ -170,7 +175,7 @@ save() {
     read_body
     parse_job <<< "$BODY" &&
         [[ -n "$NAME" && ${#NAME} -le 240 && ! "$NAME" =~ [[:cntrl:]] ]] ||
-        bad 'A name, a 32-character FILEKEY, and at least one source share are required.'
+        bad 'Check the backup name, 32-character FILEKEY, source shares and warning threshold (whole number from 1 to 100).'
     for source in "${SOURCES[@]}"; do
         source_valid "$source" || bad 'At least one source is unavailable or unreadable.'
         folder=${source##*/}

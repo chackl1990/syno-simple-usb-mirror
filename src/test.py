@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(dir=build) as temp:
     space=root/'space'
     space.write_text('65000 35000\n')
     exe('df','''
-[[ "$1" == -Pk && "$2" == "$TEST_ROOT/volumeUSB1/usbshare" ]] || exit 1
+[[ "$1" == -Pk && "$2" == "$TEST_ROOT"/volumeUSB[12]/usbshare ]] || exit 1
 read -r used free < "$TEST_ROOT/space" || exit 1
 target=$2
 if [[ "$used" == detached ]]; then target=/; used=99000; free=1000; fi
@@ -185,10 +185,12 @@ exit 0
     assert drive_state(id1) == (True, '')
     io=jobs()[id1]['usbIO']
     assert (io['read'],io['written'],io['mount']) == (1000,2000,'35:8:1') and io['time']>0
-    assert jobs()[id1]['usbSpace']=={'usage':'65.0%','freeBytes':35000*1024,'over90':False}
+    assert jobs()[id1]['spaceThreshold']==90
+    assert jobs()[id1]['usbSpace']=={'usage':'65.0%','freeBytes':35000*1024,'overLimit':False}
     other=root/'volumeUSB2/usbshare'
     other.mkdir(parents=True)
-    mounts.write_text(entry+entry.replace('35 23 8:1','36 23 8:2').replace(str(usb),str(other)))
+    other_entry=entry.replace('35 23 8:1','36 23 8:2').replace(str(usb),str(other))
+    mounts.write_text(entry+other_entry)
     assert jobs()[id1]['usbSpace']['usage']=='65.0%'
     mounts.write_text(entry)
     for measurement in ('', '0 0\n', 'invalid 555\n', 'detached 0\n'):
@@ -336,12 +338,20 @@ exit 0
     wait(id2,'success')
     assert 'currentSource' not in jobs()[id2]
     print('OK: running status tracks both configured shares and clears after completion',flush=True)
-    assert call('edit',arg=id2).splitlines()[2]=='options=0,0'
-    # Existing jobs without an options line continue to use safe defaults.
+    assert call('edit',arg=id2).splitlines()[2]=='options=0,0,90'
+    # Older jobs with no options or just the two flags retain the default threshold.
     (state/'jobs'/id2/'config').write_text(f'Legacy\n{k2}\n{src}\n')
-    assert call('edit',arg=id2).splitlines()[2:] == ['options=0,0',str(src)]
+    assert call('edit',arg=id2).splitlines()[2:] == ['options=0,0,90',str(src)]
+    (state/'jobs'/id2/'config').write_text(f'Legacy\n{k2}\noptions=1,0\n{src}\n')
+    assert call('edit',arg=id2).splitlines()[2:] == ['options=1,0,90',str(src)]
+    assert jobs()[id2]['spaceThreshold']==90
     call('save',arg=id2,method='POST',body=f'Test\n{k2}\noptions=2,1\n{src}',code=400)
-    first=f'Two shares\n{k2}\noptions=1,0\n{src}\n{second}'
+    for threshold in ('','0','-1','101','90.5','abc','08','1,2'):
+        invalid=f'Test\n{k2}\noptions=1,0,{threshold}\n{src}'
+        call('save',arg=id2,method='POST',body=invalid,code=400)
+    call('prepare',arg=id2,method='POST',body=invalid,code=400)
+    assert jobs()[id2]['spaceThreshold']==90
+    first=f'Two shares\n{k2}\noptions=1,0,77\n{src}\n{second}'
     call('save',arg=id2,method='POST',body=first)
     assert call('edit',arg=id2).strip()==first
     before=(root/'calls').read_text().splitlines()
@@ -360,19 +370,20 @@ exit 0
     space.write_text('90000 10000\n')
     start(id1)
     wait(id1,'success')
-    assert jobs()[id1]['usbSpace']=={'usage':'90.0%','freeBytes':10000*1024,'over90':False}
+    assert jobs()[id1]['usbSpace']=={'usage':'90.0%','freeBytes':10000*1024,'overLimit':False}
     assert 'warning' not in jobs()[id1] and 'WARNING' not in call('log',arg=id1)
     space.write_text('90001 9999\n')
     script(pkg/'target/bin/run-backup','scheduled',id1)
     job=jobs()[id1]
     assert job['status']=='warning' and job['warning']=='space' and job['lastSuccess']==job['updated']
-    assert job['usbSpace']=={'usage':'>90%','freeBytes':9999*1024,'over90':True}
+    assert job['usbSpace']=={'usage':'>90%','freeBytes':9999*1024,'overLimit':True}
+    assert job['warningThreshold']==90
     assert 'USB usage exceeds 90%' in call('log',arg=id1)
     warning=(root/'system-log').read_text().splitlines()[-1]
     assert warning.startswith('sys warn ') and '90%' in warning and 'repair' not in warning
     assert (root/'notify').read_text().splitlines()[-1].endswith('notification:space_warning')
     space.write_text('100000 0\n')
-    assert jobs()[id1]['usbSpace']=={'usage':'100.0%','freeBytes':0,'over90':True}
+    assert jobs()[id1]['usbSpace']=={'usage':'100.0%','freeBytes':0,'overLimit':True}
     mounts.write_text('')
     assert jobs()[id1]['warning']=='space' and 'usbSpace' not in jobs()[id1]
     mounts.write_text(entry)
@@ -380,10 +391,41 @@ exit 0
     start(id1)
     wait(id1,'success')
     assert 'warning' not in jobs()[id1] and 'usbSpace' not in jobs()[id1]
-    space.write_text('65000 35000\n')
     print('OK: usable space, strict 90% threshold, DSM warning, disconnect and missing readings',flush=True)
 
-    checkjob=f'Check\n{k2}\noptions=0,1\n{src}'
+    def set_threshold(limit):
+        body=f'Updated test job\n{k1}\noptions=0,0,{limit}\n{src}'
+        call('save',arg=id1,method='POST',body=body)
+        assert call('edit',arg=id1).strip()==body
+    set_threshold(1)
+    assert jobs()[id1]['spaceThreshold']==1
+    set_threshold(75)
+    space.write_text('75000 25000\n')
+    script(pkg/'target/bin/run-backup','scheduled',id1)
+    assert jobs()[id1]['status']=='success'
+    space.write_text('75001 24999\n')
+    start(id1)
+    wait(id1,'warning')
+    rows=jobs()
+    assert rows[id1]['warningThreshold']==75 and rows[id1]['usbSpace']['usage']=='>75%'
+    assert rows[id1]['usbSpace']['overLimit'] and not rows[id2]['usbSpace']['overLimit']
+    assert rows[id2]['spaceThreshold']==77 and rows[id2]['usbSpace']['usage']=='75.0%'
+    assert 'USB usage exceeds 75%' in call('log',arg=id1)
+    assert 'USB usage exceeds 75%' in (root/'system-log').read_text().splitlines()[-1]
+    set_threshold(100)
+    space.write_text('100000 0\n')
+    row=jobs()[id1]
+    assert row['warningThreshold']==75 and not row['usbSpace']['overLimit']
+    # A previous RC5 warning still refers to 90%, even after changing the setting.
+    previous=state/'jobs'/id1/'status'
+    previous.write_text(''.join(previous.read_text().splitlines(True)[:5]))
+    assert jobs()[id1]['warningThreshold']==90
+    script(pkg/'target/bin/run-backup','scheduled',id1)
+    assert jobs()[id1]['status']=='success' and 'warningThreshold' not in jobs()[id1]
+    space.write_text('65000 35000\n')
+    print('OK: per-job thresholds, strict comparisons, validation and historical warnings',flush=True)
+
+    checkjob=f'Check\n{k2}\noptions=0,1,84\n{src}'
     assert call('prepare',method='POST',arg=id2,body=checkjob).strip()==id2
     assert call('edit',arg=id2).strip()==first
     call('save',method='POST',arg=id2,body=checkjob)
@@ -420,15 +462,15 @@ exit 0
     status=state/'jobs'/id2/'status'
     status.write_text(''.join(status.read_text().splitlines(True)[:4]))
     assert jobs()[id2]['warning']=='check'
-    space.write_text('95200 4800\n')
+    space.write_text('85200 14800\n')
     assert check_run('exfat',helper=missing,warning=True)==[]
-    assert jobs()[id2]['warning']=='both'
+    assert jobs()[id2]['warning']=='both' and jobs()[id2]['warningThreshold']==84
     for log in (call('log',arg=id2),usb_log(),(root/'system-log').read_text().splitlines()[-1]):
-        assert '95.2%' in log and 'skipped' in log, log
+        assert '85.2%' in log and '84%' in log and 'skipped' in log, log
     assert (root/'notify').read_text().splitlines()[-1].endswith('notification:combined_warning')
     check_run(warning=True)
-    assert jobs()[id2]['warning']=='space' and '95.2%' in usb_log()
-    assert usb_log().index('USB ext4 check completed') < usb_log().index('95.2%')
+    assert jobs()[id2]['warning']=='space' and '85.2%' in usb_log()
+    assert usb_log().index('USB ext4 check completed') < usb_log().index('85.2%')
     space.write_text('65000 35000\n')
     for helper in (legacy_check,checked):
         assert check_run('ntfs',helper=helper,warning=True)==[]
@@ -496,6 +538,25 @@ exit 0
     finally:
         if run.poll() is None: run.terminate(); run.wait(timeout=10)
     print('OK: offline repair, unsupported formats, busy drive, failure and remount handling',flush=True)
+    # A rotating set uses one job marker, with only one destination online at a time.
+    original_finish=finish1.read_bytes()
+    mounts.write_text(other_entry)
+    call('marker',arg=id1,method='POST',body=str(other))
+    assert (other/f'.drvky-mirror-{k1}').read_bytes()==b''
+    assert drive_state(id1)==(True,'')
+    script(pkg/'target/bin/run-backup','scheduled',id1)
+    assert jobs()[id1]['status']=='success' and (other/'Pictures/copied.txt').is_file()
+    assert finish1.read_bytes()==original_finish
+    before=(root/'calls').read_bytes()
+    mounts.write_text(entry+other_entry)
+    conflict=jobs()[id1]
+    assert conflict['driveConflict'] and not conflict['driveFound'] and 'usbSpace' not in conflict
+    start(id1)
+    wait(id1,'error')
+    assert 'Multiple USB drives' in call('log',arg=id1) and (root/'calls').read_bytes()==before
+    mounts.write_text(entry)
+    assert jobs()[id1]['driveFound'] and 'driveConflict' not in jobs()[id1]
+    print('OK: rotating drives with one marker, duplicate destinations block copying and deletion',flush=True)
     call('delete',method='POST',arg=id2)
     assert id2 not in jobs()
     assert (usb/'Pictures/copied.txt').exists()

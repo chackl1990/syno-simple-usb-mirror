@@ -97,12 +97,16 @@ usb_valid() {
 
 find_drive() {
     local share marker
-    DRIVE=
+    DRIVE='' DRIVE_CONFLICT=false
     for share in /volumeUSB*/usbshare*; do
         usb_valid "$share" || continue
         marker="$share/.drvky-mirror-$KEY"
         [[ -f "$marker" && ! -L "$marker" ]] || continue
-        [[ -z "$DRIVE" ]] || { printf '%s\n' 'Multiple USB drives have this key file.' >&2; return 1; }
+        if [[ -n "$DRIVE" ]]; then
+            DRIVE_CONFLICT=true
+            echo 'Multiple USB drives have this key file. Connect only one matching drive at a time.' >&2
+            return 1
+        fi
         DRIVE="$share"
         DRIVE_MOUNT_ID=$USB_MOUNT_ID
         DRIVE_DEVICE=$USB_DEVICE
@@ -120,7 +124,7 @@ take_drive() {
 }
 
 read_usb_space() {
-    local stats used free mounted total tenths
+    local stats used free mounted total tenths threshold=$3
     # POSIX df reports KiB. Ignore its rounded Use% and any blocks reserved for root.
     stats=$(df -Pk "$1" 2>/dev/null) || return 1
     read -r _ _ used free _ mounted <<< "${stats##*$'\n'}"
@@ -130,11 +134,13 @@ read_usb_space() {
     total=$((used + free))
     (( total > 0 )) || return 1
     USB_FREE_BYTES=$((free * 1024))
-    USB_OVER_90=false
-    if (( used > 9 * free )); then USB_OVER_90=true; fi
+    USB_OVER_LIMIT=false
+    if (( used * 100 > total * threshold )); then USB_OVER_LIMIT=true; fi
     tenths=$(((used * 1000 + total / 2) / total))
     printf -v USB_USAGE '%d.%d%%' "$((tenths / 10))" "$((tenths % 10))"
-    if [[ "$USB_OVER_90" == true && "$tenths" == 900 ]]; then USB_USAGE='>90%'; fi
+    if [[ "$USB_OVER_LIMIT" == true ]] && (( tenths == threshold * 10 )); then
+        USB_USAGE=">$threshold%"
+    fi
 }
 
 open_usb_log() {
@@ -186,11 +192,12 @@ read_usb_finish() {
 
 parse_job() {
     IFS= read -r NAME && IFS= read -r KEY && mapfile -t SOURCES || return 1
-    # Older jobs have only absolute source paths after the key.
-    DELETE_FIRST=0 CHECK_USB=0
+    # Older jobs have either two options or only source paths after the key.
+    DELETE_FIRST=0 CHECK_USB=0 SPACE_THRESHOLD=90
     if [[ "${SOURCES[0]}" == options=* ]]; then
-        [[ "${SOURCES[0]}" =~ ^options=([01]),([01])$ ]] || return 1
+        [[ "${SOURCES[0]}" =~ ^options=([01]),([01])(,([1-9][0-9]?|100))?$ ]] || return 1
         DELETE_FIRST=${BASH_REMATCH[1]} CHECK_USB=${BASH_REMATCH[2]}
+        SPACE_THRESHOLD=${BASH_REMATCH[4]:-$SPACE_THRESHOLD}
         SOURCES=("${SOURCES[@]:1}")
     fi
     [[ "$KEY" =~ ^[a-z0-9]{32}$ && ${#SOURCES[@]} -gt 0 ]]
@@ -201,20 +208,26 @@ load_job() {
 }
 
 job_text() {
-    printf '%s\n' "$NAME" "$KEY" "options=$DELETE_FIRST,$CHECK_USB" "${SOURCES[@]}"
+    printf '%s\n' "$NAME" "$KEY" "options=$DELETE_FIRST,$CHECK_USB,$SPACE_THRESHOLD" "${SOURCES[@]}"
 }
 
 load_status() {
     local first_line start_pattern='^\[([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})\] '
     local -a lines
-    RUN_STATUS=never RUN_UPDATED='' LAST_STARTED='' LAST_SUCCESS='' RUN_WARNING=''
-    mapfile -tn 5 lines 2>/dev/null < "$JOB/status" || return 0
+    RUN_STATUS=never RUN_UPDATED='' LAST_STARTED='' LAST_SUCCESS='' RUN_WARNING='' RUN_WARNING_THRESHOLD=''
+    mapfile -tn 6 lines 2>/dev/null < "$JOB/status" || return 0
     RUN_STATUS=${lines[0]:-never}
     RUN_UPDATED=${lines[1]:-}
     LAST_STARTED=${lines[2]:-}
     LAST_SUCCESS=${lines[3]:-}
     # A warning saved by RC4 always meant the checker was unavailable.
     if [[ "$RUN_STATUS" == warning ]]; then RUN_WARNING=${lines[4]:-check}; fi
+    # Preserve the threshold at completion even if the job is edited later.
+    # RC5 used a fixed 90% and did not store it in the status file.
+    if [[ "$RUN_WARNING" == space || "$RUN_WARNING" == both ]]; then
+        RUN_WARNING_THRESHOLD=${lines[5]:-90}
+        [[ "$RUN_WARNING_THRESHOLD" =~ ^([1-9][0-9]?|100)$ ]] || RUN_WARNING_THRESHOLD=90
+    fi
     if (( ${#lines[@]} == 2 )); then
         # Older versions recorded the latest phase and logged the start internally.
         if [[ "$RUN_STATUS" == success ]]; then LAST_SUCCESS=$RUN_UPDATED; fi
@@ -226,15 +239,16 @@ load_status() {
 }
 
 write_status() {
-    local temporary now RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS RUN_WARNING
+    local temporary now RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS RUN_WARNING RUN_WARNING_THRESHOLD
     load_status
     now=$(date '+%Y-%m-%d %H:%M:%S') || return 1
     if [[ "${2:-}" == start ]]; then LAST_STARTED=$now; fi
     if [[ "$1" == success || "$1" == warning ]]; then LAST_SUCCESS=$now; fi
-    RUN_WARNING=
+    RUN_WARNING='' RUN_WARNING_THRESHOLD=''
     if [[ "$1" == warning ]]; then RUN_WARNING=$2; fi
+    if [[ "$RUN_WARNING" == space || "$RUN_WARNING" == both ]]; then RUN_WARNING_THRESHOLD=$SPACE_THRESHOLD; fi
     temporary=$(mktemp "$JOB/status.XXXXXX") || return 1
-    if printf '%s\n' "$1" "$now" "$LAST_STARTED" "$LAST_SUCCESS" "$RUN_WARNING" > "$temporary" &&
+    if printf '%s\n' "$1" "$now" "$LAST_STARTED" "$LAST_SUCCESS" "$RUN_WARNING" "$RUN_WARNING_THRESHOLD" > "$temporary" &&
        mv -f -- "$temporary" "$JOB/status"; then
         return 0
     fi

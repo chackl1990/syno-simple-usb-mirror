@@ -21,6 +21,8 @@ You can use the **same key file on several drives** for one job. Keep one drive 
 
 Requires Synology DSM 7.4 or later and a DSM administrator account. The SPK is architecture-independent.
 
+Open **Help** at the top of the app for offline instructions on setup, rotating drives, scheduling, recovering files, space warnings and updates.
+
 1. **Connect to DSM over HTTPS.** Open `https://<NAS-IP>:5001` and sign in with a DSM administrator account. Port `5001` is the default HTTPS port.
 
 2. **Install the SPK.** Download the `.spk` from [Releases](../../releases). In DSM, open **Package Center → Manual Install**, click **Browse**, and select the downloaded file. Review the package information and click **Apply**.
@@ -48,7 +50,7 @@ Use **Actions → Log** to follow progress or **Actions → Cancel** to stop a q
 | **Status** | The job state. **Running (2/5)** means the job is processing the second of five selected shares. |
 | **USB drive** | **Drive not found**, **Not yet completed**, or **Last completed** with the date and time recorded on the drive. |
 | **USB read** and **USB write** | Average read and write rates in MB/s for the connected disk, including other programs and partitions. The first reading needs two samples. A dash means no reading is available. |
-| **Usage** | Percentage of usable space in use on the selected USB partition. Values above 90% are highlighted. |
+| **Usage** | Percentage of usable space in use on the selected USB partition. Values above this job's warning threshold are highlighted. |
 | **Free Space** | Space available for backups on that partition, automatically shown in decimal MB, GB or TB. |
 | **Last started** | When the NAS accepted the latest run, even if it then had to wait for the USB drive. |
 | **Last successful completion** | When the latest successful run finished. |
@@ -57,7 +59,13 @@ The NAS stores both job timestamps.
 
 Usage and free space refresh while the drive is connected. A dash means the partition is offline or the measurement is unavailable. Usage is calculated from used and available blocks, excluding reserved space.
 
-After copying and any optional repair, the app checks actual usage before rounding. **Over 90%** results in **Succeeded with warning** for both manual and scheduled backups. Exactly 90% does not trigger a warning. The app records the warning in the job log, the writable USB log and DSM Log Center, and sends a DSM notification to administrators. A skipped repair and high usage are reported together. The status describes the last backup even if the live readings change later.
+### Set a space warning for each job
+
+In **Create backup** or **Actions → Edit**, set **Warn after backup if USB usage exceeds** to a whole percentage from 1 to 100. New jobs and jobs created before this setting was added default to **90%**. Set 100% to turn off space warnings for this job.
+
+After copying and any optional repair, the app checks usage before rounding. A job set to 80% warns above 80%, including at 80.01%. Exactly 80% does not trigger a warning. Both manual and scheduled backups show **Succeeded with warning** when the threshold is exceeded.
+
+The app records the warning in the job log, the writable USB log and DSM Log Center, and notifies administrators. A skipped repair and high usage are reported together. The status retains the threshold used for that run even if you change the setting later.
 
 ### How mirroring works
 
@@ -74,7 +82,7 @@ Deleting a job keeps its USB files. During uninstall, selecting **Delete app set
 
 ### Optional backup settings
 
-Both options are off by default, including for jobs created with earlier versions.
+Both of the following options are off by default, including for jobs created with earlier versions.
 
 - **Delete obsolete files before copying each share** frees space on a nearly full drive. For each share, rsync removes files missing from the source before copying new or changed files. **A failed or cancelled copy cannot undo those deletions.**
 - **Check and repair the USB file system after backup** runs once after all shares have copied successfully and pending writes have been flushed. Repair can modify data. Test with a separate USB drive first.

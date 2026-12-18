@@ -14,9 +14,12 @@
 body{margin:0;color:#253044;background:white;font:14px system-ui,sans-serif}
 main{padding:18px}
 header,.toolbar,.dialog-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-header{justify-content:space-between;margin-bottom:14px}
-h1,h2,p{margin:0}
-h1{font-size:20px}h2{font-size:16px}
+header{justify-content:space-between}
+header>div:first-child{flex:1 1 270px}
+h2,p{margin:0}
+h2{font-size:16px}
+.mirror-warning{display:flex;align-items:center;gap:6px;margin-top:4px;color:#865000;font-size:13px}
+.mirror-warning svg{flex:none}
 small,.hint{color:#5d6879}
 button,input,textarea,select{font:inherit}
 button,.dialog-actions a{color:#26354d;background:#f2f5fa;border:1px solid #d5deeb;border-radius:4px;padding:6px 12px;cursor:pointer;text-decoration:none}
@@ -45,7 +48,7 @@ th:last-child,td.actions{text-align:right;width:1%}
 [data-state=success]{color:#13734c}
 [data-state=warning]{color:#865000;font-weight:600;min-width:155px}
 [data-state=warning] small{display:block;color:inherit;font-weight:400;margin-top:3px}
-#feedback{min-height:20px;margin-top:8px}
+#feedback:not(:empty){margin-top:8px}
 #counts{font-weight:600}
 #share-overview{margin-top:16px;border:1px solid #dce5f0;padding:10px 12px}
 #share-overview summary{cursor:pointer;font-weight:600}
@@ -56,10 +59,24 @@ th:last-child,td.actions{text-align:right;width:1%}
 pre{margin:8px 0 0;background:#f5f7fb;padding:12px;border:1px solid #dce5f0;min-height:120px;max-height:46vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 dialog{color:inherit;border:1px solid #b9c9de;border-radius:6px;padding:18px;width:min(540px,95vw);max-height:90vh;overflow:auto}
 dialog::backdrop{background:#1b2c4962}
+#help-dialog{width:min(630px,95vw);padding:0}
+#help-dialog[open]{display:flex;flex-direction:column}
+.help-top{display:flex;align-items:center;justify-content:space-between;padding:12px 18px;border-bottom:1px solid #dde4ee}
+.help-content{overflow:auto;line-height:1.5;padding:16px 18px 8px;overscroll-behavior:contain}
+.help-content>p{background:#fff7e6;color:#754407;padding:10px 12px;border-radius:4px;margin-bottom:8px}
+.help-content summary{padding:10px 0;font-weight:600;cursor:pointer}
+.help-content summary::marker{color:#1675c5}
+.help-content details+details{border-top:1px solid #dde4ee}
+.help-content details p,.help-content ol{margin:0 0 12px 18px}
+.help-content ol{padding-left:12px}
+.help-content li+li{margin-top:5px}
 dialog form,#update-dialog[open]{display:grid;gap:9px}
 dialog label{font-weight:550}
 dialog input:not([type=checkbox]),dialog select,dialog textarea{width:100%;border:1px solid #aebdd0;border-radius:4px;padding:6px}
 dialog textarea{resize:vertical}
+.space-setting{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.space-setting span{white-space:nowrap}
+#space-threshold{width:5.5em;text-align:right}
 fieldset{border:1px solid #d5deeb;max-height:210px;overflow:auto}
 fieldset label{display:block;font-weight:400;padding:3px}
 .dialog-actions{justify-content:flex-end;margin-top:8px}
@@ -67,8 +84,19 @@ fieldset label{display:block;font-weight:400;padding:3px}
 </head>
 <body>
 <main>
-<header><div><h1>SynoSimpleUSBMirror</h1><small>Mirror Synology shared folders to USB drives identified by a per-job key file.</small></div><div class="toolbar"><button id="refresh">Refresh</button><button class="primary" id="new">Create backup</button></div></header>
+<header>
+<div>
 <p id="counts" aria-live="polite"></p>
+<p class="mirror-warning" role="note">
+<svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5 15 14H1Z"/><path d="M8 6v3m0 2.5v.1"/></svg>
+Backups are unencrypted and have no version history.
+</p>
+</div>
+<div class="toolbar">
+<button id="help" type="button" aria-haspopup="dialog" aria-controls="help-dialog">Help</button>
+<button id="refresh">Refresh</button><button class="primary" id="new">Create backup</button>
+</div>
+</header>
 <p id="feedback" role="status">Connecting to DSM…</p>
 <div class="table"><table><thead><tr><th>Job</th><th>Status</th><th>USB drive</th>
 <th class="speed" title="All reads on the USB drive">USB read<br><small>MB/s</small></th>
@@ -94,6 +122,53 @@ fieldset label{display:block;font-weight:400;padding:3px}
 </details>
 <section id="logpanel" hidden><div id="logbar"><h2 id="logtitle">Log</h2><button id="closelog">Close</button></div><pre id="log" tabindex="0"></pre></section>
 </main>
+<dialog id="help-dialog" aria-labelledby="help-title">
+<div class="help-top"><h2 id="help-title">Backup help</h2><button type="button" data-close="help-dialog" autofocus>Close</button></div>
+<div class="help-content">
+<p><strong>Backups are unencrypted and have no version history.</strong> Anyone with read access to the drive can open the files. A sync can overwrite files and remove files deleted from the source.</p>
+<details open>
+<summary>Set up your first backup</summary>
+<ol>
+<li>Connect a writable USB drive. Sign in to DSM over HTTPS as an administrator.</li>
+<li>Expand <strong>NAS shared folders and grant share permissions</strong> below the table. Click <strong>Grant share permissions</strong> and confirm with your DSM password.</li>
+<li>Click <strong>Create backup</strong>, name the job, select shared folders and save. Each share goes into a folder with the same name at the root of the drive. Keep unrelated files outside these folders.</li>
+<li>Choose <strong>Actions → Key file</strong>, select the drive and click <strong>Create</strong>.</li>
+<li>Start with <strong>Actions → Run</strong>. Check <strong>Actions → Log</strong> and wait for completion before ejecting the drive in DSM.</li>
+</ol>
+</details>
+<details>
+<summary>Identify and rotate drives for offline backups</summary>
+<p>The empty key file identifies the USB destination for a job. It contains no encryption key. You can read the mirrored files without it.</p>
+<p>After backing up to drive A, safely eject it in DSM and store it offline. Connect drive B and use <strong>Actions → Key file</strong> for the same job. Keep the same FILEKEY. Repeat once for each additional drive.</p>
+<p><strong>Connect only one matching drive at a time.</strong> If several match, the job stops before copying or deleting files. Each drive keeps its own mirror and last completion time.</p>
+</details>
+<details>
+<summary>Schedule, monitor or cancel a job</summary>
+<p>Use <strong>Actions → Schedule</strong> to select days and a start time in NAS time. Confirm with your DSM password. Connect the matching drive before the scheduled start.</p>
+<p><strong>Running (2/5)</strong> means the second of five shares is being processed. USB read and write rates include other activity on the disk. Jobs sharing a destination run one at a time.</p>
+<p><strong>Actions → Cancel</strong> stops a queued or running job. It cannot undo changes already made. Wait for flushing and repairs to finish before unplugging the drive.</p>
+</details>
+<details>
+<summary>Set the USB space warning</summary>
+<p>Use <strong>Actions → Edit</strong> to set a whole percentage from 1 to 100 for this job. The default is 90%. At exactly the set value there is no warning. Set 100% to turn space warnings off.</p>
+<p><strong>Usage</strong> and <strong>Free Space</strong> show the current destination partition. The status shows the result of the last backup. Open <strong>Actions → Log</strong> to see why it warned or failed.</p>
+</details>
+<details>
+<summary>Delete before copying or check the file system</summary>
+<p>Both options are off by default. To free space before copying each share, enable <strong>Delete obsolete files before copying each share</strong>. Deletions are permanent even if copying fails.</p>
+<p>USB repair requires DSM authorization and can change files. Close open files on the drive. After a successful copy and flush, the job temporarily unmounts the partition for repair. If a tool is missing, it leaves the drive mounted and reports a warning. A busy partition or failed repair causes an error.</p>
+</details>
+<details>
+<summary>Recover files or delete a job</summary>
+<p>Before running another sync, open the drive in File Station and copy the files you need from the corresponding share folder to a safe location. To recover an older copy, check an offline drive before syncing it.</p>
+<p><strong>Actions → Delete</strong> removes the job and its schedule. Files on the USB drive stay in place.</p>
+</details>
+<details>
+<summary>Install updates</summary>
+<p>When the app opens, it checks GitHub for stable releases only. Choose <strong>Download from Github</strong> and install the SPK in DSM under <strong>Package Center → Manual Install</strong>. Backups work offline.</p>
+</details>
+</div>
+</dialog>
 <dialog id="update-dialog" aria-labelledby="update-title" aria-describedby="update-message">
 <h2 id="update-title">SynoSimpleUSBMirror update available</h2>
 <p id="update-message">Version <strong id="available-version"></strong> is available. You have <span id="installed-version">@PACKAGE_VERSION@</span> installed.</p>
@@ -108,10 +183,15 @@ fieldset label{display:block;font-weight:400;padding:3px}
 <form id="settings">
 <h2 id="edit-title">Create backup</h2>
 <label for="name">Name</label><input id="name" maxlength="160" required>
-<label for="key">FILEKEY</label><input id="key" pattern="[a-z0-9]{32}" minlength="32" maxlength="32" spellcheck="false" autocomplete="off" required>
-<span class="hint">Use exactly 32 lowercase letters or digits.</span>
+<label for="key">USB drive identifier (FILEKEY)</label><input id="key" pattern="[a-z0-9]{32}" minlength="32" maxlength="32" spellcheck="false" autocomplete="off" aria-describedby="key-help" required>
+<span class="hint" id="key-help">Use 32 lowercase letters or digits. The key file only identifies the drive. It contains no encryption key.</span>
 <fieldset id="sources"><legend>Source shares</legend></fieldset>
-<p class="hint">Selected shares are mirrored directly to the USB root. Files removed from a source are also removed from its mirror folder.</p>
+<p class="hint">This mirror is unencrypted and keeps no previous versions. Changes and deletions in the selected shares also apply to their USB copies.</p>
+<div class="space-setting">
+<label for="space-threshold">Warn after backup if USB usage exceeds</label>
+<span><input id="space-threshold" type="number" min="1" max="100" step="1" value="90" required aria-describedby="space-help"> %</span>
+</div>
+<p class="hint" id="space-help">The default is 90%. Set 100% to turn off space warnings for this backup.</p>
 <label><input id="delete-first" type="checkbox"> Delete obsolete files before copying each share</label>
 <p class="hint">Frees up USB space. Deletions cannot be undone if copying fails.</p>
 <label><input id="check-usb" type="checkbox"> Check and repair the USB file system after backup</label>
@@ -126,8 +206,10 @@ fieldset label{display:block;font-weight:400;padding:3px}
 <dialog id="marker">
 <form id="markerform">
 <h2>Create USB key file</h2>
+<p>This empty file only identifies the USB drive for this backup. It contains no encryption key. You can read the mirrored files without it.</p>
 <code id="markername"></code>
 <label for="drive">USB drive</label><select id="drive" required></select>
+<p class="hint">To rotate drives, create the same key file on each one. Connect only one matching drive at a time and keep the others offline. If several drives match, the backup stops before copying or deleting files.</p>
 <div class="dialog-actions"><button type="button" data-close="marker">Cancel</button><button class="primary">Create</button></div>
 <p id="marker-error" role="alert"></p>
 </form>
@@ -150,7 +232,7 @@ fieldset label{display:block;font-weight:400;padding:3px}
 </fieldset>
 <label for="schedule-password">Password for your DSM account</label>
 <input id="schedule-password" type="password" autocomplete="off" required>
-<p class="hint">DSM confirms task changes over HTTPS.</p>
+<p class="hint">DSM confirms task changes over HTTPS. Connect the matching USB drive before the scheduled start.</p>
 <p id="schedule-message" role="status"></p>
 <div class="dialog-actions">
 <button type="button" id="schedule-remove" hidden>Remove schedule</button>

@@ -117,10 +117,10 @@ usb_log_writable() {
 }
 
 check_space() {
-    if ! read_usb_space "$DRIVE" "$USB_MOUNT_ID"; then
+    if ! read_usb_space "$DRIVE" "$USB_MOUNT_ID" "$SPACE_THRESHOLD"; then
         echo 'USB space information unavailable.'
-    elif [[ "$USB_OVER_90" == true ]]; then
-        space_warning="USB usage exceeds 90% ($USB_USAGE used)."
+    elif [[ "$USB_OVER_LIMIT" == true ]]; then
+        space_warning="USB usage exceeds $SPACE_THRESHOLD% ($USB_USAGE used)."
         printf 'WARNING — %s\n' "$space_warning"
         if ! usb_log_writable || ! printf 'WARNING — %s\n' "$space_warning" >> "$USB_LOG_PATH"; then
             echo 'Could not append the space warning to the USB log.'

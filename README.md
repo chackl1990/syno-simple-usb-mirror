@@ -50,12 +50,12 @@ The log fills the space below the job list and resizes with the DSM window. **Au
 | Column | What it shows |
 | --- | --- |
 | **Status** | The job state. **Running (2/5)** means the job is processing the second of five selected shares. |
-| **USB drive** | **Drive not found**, **Not yet completed**, or **Last completed** with the date and time recorded on the drive. |
+| **USB drive** | **Drive not found**, **Not yet completed**, or **Last completed** with the time the mirror was written, before any file system repair. |
 | **USB read** and **USB write** | Average read and write rates in MB/s for the connected disk, including other programs and partitions. The first reading needs two samples. A dash means no reading is available. |
 | **Usage** | Percentage of usable space in use on the selected USB partition. Values above this job's warning threshold are highlighted. |
 | **Free Space** | Space available for backups on that partition, automatically shown in decimal MB, GB or TB. |
 | **Last started** | When the NAS accepted the latest run, even if it then had to wait for the USB drive. |
-| **Last successful completion** | When the latest successful run finished. |
+| **Last successful completion** | When the latest successful job finished, including any requested check. A failed repair leaves this time unchanged. |
 
 The NAS stores both job timestamps.
 
@@ -65,7 +65,7 @@ Usage and free space refresh while the drive is connected. A dash means the part
 
 In **Create backup** or **Actions → Edit**, set **Warn after backup if USB usage exceeds** to a whole percentage from 1 to 100. New jobs and jobs created before this setting was added default to **90%**. Set 100% to turn off space warnings for this job.
 
-After copying and any optional repair, the app checks usage before rounding. A job set to 80% warns above 80%, including at 80.01%. Exactly 80% does not trigger a warning. Both manual and scheduled backups show **Succeeded with warning** when the threshold is exceeded.
+After copying and before any optional repair, the app checks usage before rounding. A job set to 80% warns above 80%, including at 80.01%. Exactly 80% does not trigger a warning. Both manual and scheduled backups show **Succeeded with warning** when the threshold is exceeded and the job otherwise succeeds.
 
 The app records the warning in the job log, the writable USB log and DSM Log Center, and notifies administrators. A skipped repair and high usage are reported together. The status retains the threshold used for that run even if you change the setting later.
 
@@ -77,8 +77,8 @@ Each selected share is mirrored into a folder with the same name at the root of 
 | --- | --- |
 | `/.drvky-mirror-<FILEKEY>` | Identifies the drive for a job |
 | `/<share-name>/` | Mirror of the source share |
-| `/.mirror-log-<FILEKEY>/YYYY-MM-DD-HH-MM-SS.log` | Run log named for the mirror start time |
-| `/.finish-mirror-<FILEKEY>.txt` | Last successful completion time |
+| `/.mirror-log-<FILEKEY>/YYYY-MM-DD-HH-MM-SS.log` | Copy log and any space warning. Repair details stay on the NAS. |
+| `/.finish-mirror-<FILEKEY>.txt` | Completion time of the last successful mirror, written and flushed before any repair |
 
 Deleting a job keeps its USB files. During uninstall, selecting **Delete app settings** removes jobs and local logs from the NAS. USB data is kept.
 
@@ -87,17 +87,40 @@ Deleting a job keeps its USB files. During uninstall, selecting **Delete app set
 Both of the following options are off by default, including for jobs created with earlier versions.
 
 - **Delete obsolete files before copying each share** frees space on a nearly full drive. For each share, rsync removes files missing from the source before copying new or changed files. **A failed or cancelled copy cannot undo those deletions.**
-- **Check and repair the USB file system after backup** runs once after all shares have copied successfully and pending writes have been flushed. Repair can modify data. Test with a separate USB drive first.
+- **Check and repair the USB file system after backup** runs once after all shares have been mirrored successfully. **Repair can truncate or remove damaged files.** Test with a separate USB drive first.
 
 To change the repair setting, open DSM over HTTPS and confirm the task change with your DSM password. The app preserves an existing schedule or creates a disabled task for manual runs. Use **Actions → Run** for an immediate backup. To stop scheduled runs while keeping manual checks, clear **Enable schedule**. Copying continues under the restricted package account. DSM runs the offline check with administrator privileges.
 
-The app looks for the appropriate DSM tool for native exFAT (`fsck.exfat`), FAT (`fsck.fat` or `fsck.vfat`) and ext2/3/4 (`e2fsck` or the matching `fsck.ext*`). **If a required tool is unavailable, the drive stays mounted and a successful backup is marked Succeeded with warning.** The app also warns when there is no supported checker for the mount, including NTFS and FUSE. For NTFS, use Windows to check the drive.
+**Upgrading a job from RC3–RC7** — Open DSM over HTTPS and go to **Actions → Edit**. Leave the repair option selected, enter your DSM password and click **Save** once per job. This authorizes the updated repair script while keeping the schedule. Until then, DSM runs the previously approved checker. Changing only the schedule keeps that checker.
 
-When the tool is available, the app temporarily unmounts only the target partition. Close open files before the backup. A busy partition, safety check failure, failed repair or failed remount still causes the job to fail. If errors remain, the app attempts a read-only remount. Check **External Devices** in DSM before using the drive again.
+### USB check and repair
 
-**Actions → Log** shows the reason for a skipped check or the checker's output, diagnostics and exit code. The app appends this section to the USB log when the original drive is writable again. The NAS job log remains available if the drive cannot be remounted.
+The automatic check follows this sequence for both manual and scheduled backups.
 
-**Upgrading from RC3** — Existing tasks continue with their approved checker and its summary log. To enable detailed logs, open **Actions → Edit**, confirm with your DSM password and save each backup with USB checks enabled. The existing schedule is preserved.
+1. Finish all rsync passes and flush pending writes. Record any space warning and close the USB log.
+2. Write `.finish-mirror-<FILEKEY>.txt` and force a final flush (`sync -f .` when supported, followed by `sync`). If copying, writing the marker or either flush fails, repair will not start.
+3. If repair is enabled, release the partition and wait five seconds. The app suspends USB discovery and polling until the check finishes. Other jobs that need to find a drive wait. The NAS log remains available.
+4. DSM verifies the device, unmounts only the target partition, runs the checker offline and mounts the partition read-write on success. A later repair failure leaves the copy timestamp in place. Check the **Status** column as well.
+
+Close open files before the backup. A busy partition stops the check without a forced unmount. If a tool is missing or the file system is unsupported (including NTFS and FUSE mounts), the drive stays mounted and the backup finishes with a warning.
+
+| File system | Offline commands |
+| --- | --- |
+| Native exFAT | `fsck.exfat` (or `exfatfsck`) runs with `-a`, followed by read-only verification with `-n`. If errors remain, it retries once with `-y` to confirm repairs automatically, then verifies with `-n` again. |
+| FAT | `fsck.fat -a` or `fsck.vfat -a`, with `-n` verification on exit code 1 |
+| ext2/3/4 | `e2fsck -f -p` or the matching `fsck.ext*` with the same options |
+
+**Actions → Log** on the NAS shows commands, output, exit codes and any reason for skipping a check. The app never reopens the USB log for repair output. For exFAT, the final verification must return zero before the app requests a writable remount. If repair fails or cannot be verified, the job fails and the app attempts a read-only remount. Check **External Devices** in DSM.
+
+### Repair an already read-only drive
+
+Use **Actions → Repair USB now** to check the matching partition without starting a backup. This also works when automatic repair is off. **Preserve important readable files elsewhere first.** A repair affects the entire partition and can truncate or remove damaged files.
+
+1. Connect exactly one drive with the job's key file. Close open files on that drive.
+2. In DSM over HTTPS, choose **Actions → Repair USB now**. Check the job name and USB path, enter your DSM password and select **Confirm and repair**.
+3. Keep the drive connected. Follow **Actions → Log**. After a successful repair, verify that the partition is writable before running a new backup.
+
+This action uses a temporary disabled DSM task for the confirmed mount. Its single-use request expires after five minutes. Changing the drive invalidates the request. The app removes the temporary task when it receives the result. If you close the app, reopen it in the same browser to resume cleanup. The job's schedule, USB log, completion marker and backup timestamps are left alone. There is no rsync or deletion pass.
 
 ### Interrupted transfers and cleanup
 

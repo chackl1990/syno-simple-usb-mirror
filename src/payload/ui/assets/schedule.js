@@ -26,11 +26,15 @@ const DsmSchedule = (() => {
     return answer.data;
   }
 
-  // Keep the RC3 helper intact for tasks whose administrator approved that digest.
-  const legacyHash = 'e5801272dc60feaddaf9d95f780cd607b0114e38cd214829105187702f1d1d6a';
-  const checkHash = '0d14618d308e4ad377b702a56516d0fde5e1dec087f6eb010020910d92e90e90';
+  // Keep previously approved scripts intact until an administrator explicitly
+  // saves the backup settings. Editing the schedule alone must preserve them.
+  const checker = { file: 'check-usb-v3.sh', hash: '059abbb3e7bcf5aa82d2fbd5bcd3b52a1964ecff57de5c3e6f54b325ce797147' };
+  const previousCheckers = [
+    { file: 'check-usb-v2.sh', hash: '0d14618d308e4ad377b702a56516d0fde5e1dec087f6eb010020910d92e90e90' },
+    { file: 'check-usb.sh', hash: 'e5801272dc60feaddaf9d95f780cd607b0114e38cd214829105187702f1d1d6a' },
+  ];
 
-  function scriptFor(id, key = '', legacy = false) {
+  function scriptFor(id, key = '', helper = checker) {
     if (!/^[a-z0-9]{32}$/.test(id)) throw new Error('Invalid backup job.');
     if (key) {
       if (!/^[a-z0-9]{32}$/.test(key)) throw new Error('Invalid USB key.');
@@ -39,14 +43,23 @@ const DsmSchedule = (() => {
         'export PATH=/usr/bin:/bin:/usr/sbin:/sbin',
         'unset BASH_ENV ENV',
         'payload=$(cat /var/packages/synosimpleusbmirror/target/lib/' +
-          (legacy ? 'check-usb.sh' : 'check-usb-v2.sh') + ') || exit 1',
+          helper.file + ') || exit 1',
         'digest=$(printf %s "$payload" | sha256sum) || exit 1',
-        '[ "${digest%% *}" = "' + (legacy ? legacyHash : checkHash) + '" ] || exit 1',
+        '[ "${digest%% *}" = "' + helper.hash + '" ] || exit 1',
         'exec /bin/bash -p -c "$payload" usb-check ' + id + ' ' + key,
       ].join('\n');
     }
     return "PATH=/usr/bin:/bin:/usr/sbin:/sbin\nexec su -s /bin/bash -c 'exec /var/packages/synosimpleusbmirror/target/bin/run-backup scheduled " +
       id + "' synosimpleusbmirror";
+  }
+
+  function repairScript(target) {
+    if (!target || ![target.job, target.key, target.ticket].every((value) =>
+      typeof value === 'string' && /^[a-z0-9]{32}$/.test(value)) ||
+      typeof target.mount !== 'string' || !/^\d+:\d+:\d+$/.test(target.mount)) {
+      throw new Error('Invalid manual repair request.');
+    }
+    return scriptFor(target.job, target.key) + ' ' + target.mount + ' ' + target.ticket;
   }
 
   function taskPrefix(id) {
@@ -89,7 +102,8 @@ const DsmSchedule = (() => {
         const extra = parse(task?.extra);
         const script = normalizeScript(extra?.script);
         const checkKey = / usb-check [a-z0-9]{32} ([a-z0-9]{32})$/.exec(script)?.[1] || '';
-        const legacyCheck = Boolean(checkKey && script === scriptFor(job.id, checkKey, true));
+        const legacyCheck = Boolean(checkKey && previousCheckers.some(
+          (helper) => script === scriptFor(job.id, checkKey, helper)));
         if (String(task?.id) === String(candidate.id) && task.real_owner === 'root' &&
             (legacyCheck || script === (checkKey ? scriptFor(job.id, checkKey) : command))) {
           matches.push({ ...task, extra, checkKey, legacyCheck });
@@ -144,7 +158,7 @@ const DsmSchedule = (() => {
     const task = await find(job);
     if (task && !formValues(task).supported) throw new Error('Edit this advanced schedule in DSM Task Scheduler.');
     if (job.checkUsb && !task?.checkKey) throw new Error('Save the backup again to authorize file system checks.');
-    const saved = await writeTask(job, task, schedule, settings.enabled, task?.checkKey || '', password);
+    const saved = await writeTask(job, task, schedule, settings.enabled, task?.checkKey || '', password, task?.legacyCheck);
     const verified = formValues(saved);
     if (!verified.supported || verified.enabled !== settings.enabled ||
         verified.time !== settings.time || [...verified.days].sort((a, b) => a - b).join(',') !== days.join(',')) {
@@ -152,10 +166,10 @@ const DsmSchedule = (() => {
     }
   }
 
-  async function writeTask(job, task, schedule, enabled, checkKey, password) {
+  async function writeTask(job, task, schedule, enabled, checkKey, password, preserveChecker = false) {
     if (window.location.protocol !== 'https:') throw new Error('Open DSM over HTTPS to change tasks.');
     if (!password) throw new Error('Enter your DSM password to confirm.');
-    const script = scriptFor(job.id, checkKey);
+    const script = preserveChecker ? normalizeScript(task.extra.script) : scriptFor(job.id, checkKey);
     const auth = await webApi('SYNO.Core.User.PasswordConfirm', 2, 'auth', { password });
     if (typeof auth?.SynoConfirmPWToken !== 'string' || !auth.SynoConfirmPWToken) {
       throw new Error('DSM did not return password confirmation.');
@@ -178,7 +192,8 @@ const DsmSchedule = (() => {
       SynoConfirmPWToken: auth.SynoConfirmPWToken,
     });
     const saved = await find(job);
-    if (!saved || saved.legacyCheck || saved.checkKey !== checkKey || formValues(saved).enabled !== enabled) {
+    if (!saved || normalizeScript(saved.extra.script) !== script || saved.checkKey !== checkKey ||
+        formValues(saved).enabled !== enabled) {
       throw new Error('DSM did not confirm the requested task. Check Task Scheduler.');
     }
     return saved;
@@ -200,6 +215,7 @@ const DsmSchedule = (() => {
     const task = await find(job);
     if (!task?.checkKey) throw new Error('Save the backup again to authorize file system checks.');
     await webApi(taskApi, 2, 'run', { tasks: JSON.stringify([{ id: task.id, real_owner: 'root' }]) });
+    return task.legacyCheck;
   }
 
   async function remove(job) {
@@ -211,5 +227,5 @@ const DsmSchedule = (() => {
     return true;
   }
 
-  return { webApi, find, formValues, save, setCheck, runChecked, remove };
+  return { webApi, find, formValues, save, setCheck, runChecked, remove, repairScript };
 })();

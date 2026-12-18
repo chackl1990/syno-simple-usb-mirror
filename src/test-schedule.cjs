@@ -131,23 +131,28 @@ async function main() {
     const helper = fs.readFileSync(require('node:path').join(__dirname, 'payload/lib', file), 'utf8');
     return require('node:crypto').createHash('sha256').update(helper.replace(/\n+$/, '')).digest('hex');
   };
-  const hash = helperHash('check-usb-v2.sh');
+  const hash = helperHash('check-usb-v3.sh');
   assert.ok(tasks[1].extra.script.includes(hash));
   assert.ok(!tasks[1].extra.script.includes('secret-value'));
-  await api.runChecked(checked);
+  assert.equal(await api.runChecked(checked), false);
   assert.equal(calls.filter(p => p.method === 'run').length, 1);
   await api.save(checked, weekly, 'secret-value');
   assert.equal((await api.find(job)).checkKey, key);
   const plan = JSON.stringify(tasks[1].schedule);
   const currentScript = tasks[1].extra.script;
-  tasks[1].extra.script = currentScript.replace('check-usb-v2.sh','check-usb.sh').replace(hash,helperHash('check-usb.sh'));
-  assert.equal((await api.find(job)).legacyCheck,true);
-  await api.runChecked(checked);
-  await assert.rejects(api.setCheck(job, key, ''), /password/);
-  await api.setCheck(job, key, 'secret-value');
-  assert.equal(tasks[1].extra.script,currentScript);
-  assert.equal(JSON.stringify(tasks[1].schedule),plan);
-  assert.equal(tasks[1].enable,true);
+  for (const file of ['check-usb.sh', 'check-usb-v2.sh']) {
+    const previous = currentScript.replace('check-usb-v3.sh', file).replace(hash, helperHash(file));
+    tasks[1].extra.script = previous;
+    assert.equal((await api.find(job)).legacyCheck, true);
+    assert.equal(await api.runChecked(checked), true);
+    await api.save(checked, weekly, 'secret-value');
+    assert.equal(tasks[1].extra.script, previous);
+    await assert.rejects(api.setCheck(job, key, ''), /password/);
+    await api.setCheck(job, key, 'secret-value');
+    assert.equal(tasks[1].extra.script, currentScript);
+    assert.equal(JSON.stringify(tasks[1].schedule), plan);
+    assert.equal(tasks[1].enable, true);
+  }
   tasks[1].extra.script += ' # changed';
   await assert.rejects(api.runChecked(checked), /mismatched/);
   tasks[1].extra.script = tasks[1].extra.script.replace(' # changed', '');

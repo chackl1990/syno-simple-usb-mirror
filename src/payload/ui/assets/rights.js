@@ -1,16 +1,19 @@
 'use strict';
 
-const DsmRights = (() => {
+// Both administrator operations use separate disabled, short-lived tasks.
+// Verify the full command before starting or removing a task, including on reload.
+function temporaryTask(repair) {
   const scriptHash = '40b15f156d571c6420b12b292bad57bda203029b2b1b7f7b63f58d13f1fe405f';
   const taskApi = 'SYNO.Core.TaskScheduler';
-  const key = 'synosimpleusbmirror.permissionRun';
+  const key = repair ? 'synosimpleusbmirror.repairRun' : 'synosimpleusbmirror.permissionRun';
+  const operation = repair ? 'repair' : 'permissions';
   const startKey = key + '.started';
   const asset = '/var/packages/synosimpleusbmirror/target/ui/assets/grant-permissions.txt';
   const valid = (id) => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
-  const taskName = (id) => 'USBMirror Permissions ' + id;
+  const taskName = (id) => (repair ? 'USBMirror Repair ' : 'USBMirror Permissions ') + id;
   const quote = (text) => "'" + text.replace(/'/g, "'\\''") + "'";
 
-  function rootCommand(id) {
+  function rootCommand(id, target) {
     if (!valid(id)) throw new Error('Invalid run ID.');
     const writer = [
       'set -e',
@@ -22,6 +25,19 @@ const DsmRights = (() => {
       'cat > "$tmp"',
       'mv -f -- "$tmp" "$dir/' + id + '.result"',
     ].join('\n');
+
+    if (repair) {
+      // Run the pinned helper in a subshell. Only the result code goes to
+      // the temporary task record. The package worker logs all diagnostics.
+      return [
+        'export PATH=/usr/bin:/bin:/usr/sbin:/sbin',
+        'unset BASH_ENV ENV',
+        '(', DsmSchedule.repairScript(target), ')',
+        'code=$?',
+        'printf "%s\\n" "$code" | su -s /bin/bash -c ' + quote(writer) + ' synosimpleusbmirror || exit 74',
+        'exit "$code"',
+      ].join('\n');
+    }
 
     return [
       "/bin/bash <<'USBMIRROR_RIGHTS_RUN'",
@@ -63,6 +79,7 @@ const DsmRights = (() => {
     if (pending() === id) {
       localStorage.removeItem(key);
       localStorage.removeItem(startKey);
+      if (repair) localStorage.removeItem(key + '.target');
     }
   }
 
@@ -83,7 +100,8 @@ const DsmRights = (() => {
     const extra = typeof task?.extra === 'string' ? JSON.parse(task.extra) : task?.extra;
     if (String(task?.id) !== String(candidate.id) || task.name !== taskName(id) ||
         task.real_owner !== 'root' || task.enable !== false ||
-        extra?.script?.replace(/\r\n/g, '\n').trim() !== rootCommand(id)) {
+        extra?.script?.replace(/\r\n/g, '\n').trim() !== rootCommand(id,
+          repair ? JSON.parse(localStorage.getItem(key + '.target')) : undefined)) {
       throw new Error('The temporary DSM task does not match the expected script.');
     }
     return task;
@@ -98,16 +116,19 @@ const DsmRights = (() => {
     if (await findTask(id)) throw new Error('DSM still lists the temporary task.');
   }
 
-  async function requestRun(password) {
-    if (window.location.protocol !== 'https:') throw new Error('Open DSM over HTTPS to grant share permissions.');
-    if (pending()) throw new Error('A permissions task is still pending.');
+  async function requestRun(password, target) {
+    if (window.location.protocol !== 'https:') throw new Error('Open DSM over HTTPS to run this task.');
+    if (!password) throw new Error('Enter your DSM password to confirm.');
+    if (pending()) throw new Error('A ' + operation + ' task is still pending.');
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
+    const script = rootCommand(id, target);
     const auth = await DsmSchedule.webApi('SYNO.Core.User.PasswordConfirm', 2, 'auth', { password });
     if (typeof auth?.SynoConfirmPWToken !== 'string' || !auth.SynoConfirmPWToken) {
       throw new Error('DSM did not return password confirmation.');
     }
 
-    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('');
-    if (pending()) throw new Error('A permissions task is still pending.');
+    if (pending()) throw new Error('A ' + operation + ' task is still pending.');
+    if (repair) localStorage.setItem(key + '.target', JSON.stringify(target));
     localStorage.setItem(startKey, String(Math.floor(Date.now() / 1000)));
     localStorage.setItem(key, id);
     try {
@@ -117,7 +138,7 @@ const DsmRights = (() => {
           date_type: 0, repeat_date: 1001, week_day: '0,1,2,3,4,5,6', hour: 0, minute: 0,
           repeat_hour: 0, repeat_min: 0, last_work_hour: 0, monthly_week: '[]',
         }),
-        extra: JSON.stringify({ notify_enable: false, notify_mail: '', notify_if_error: false, script: rootCommand(id) }),
+        extra: JSON.stringify({ notify_enable: false, notify_mail: '', notify_if_error: false, script }),
         SynoConfirmPWToken: auth.SynoConfirmPWToken,
       });
     } catch (error) {
@@ -158,7 +179,10 @@ const DsmRights = (() => {
     const result = await readResult(id);
     if (result) return result;
     const task = await findTask(id);
-    if (!task) return null;
+    if (!task) {
+      if (repair) return { exit: 1, output: 'The temporary repair task was not found.' };
+      return null;
+    }
     const history = await DsmSchedule.webApi(taskApi, 1, 'get_history_status_list', { id: task.id })
       .catch((error) => { if (error.dsmRejected) return null; throw error; });
     if (!Array.isArray(history)) return null;
@@ -174,4 +198,7 @@ const DsmRights = (() => {
   }
 
   return { pending, forget, requestRun, completed, remove, rootCommand };
-})();
+}
+
+const DsmRights = temporaryTask(false);
+const DsmRepair = temporaryTask(true);

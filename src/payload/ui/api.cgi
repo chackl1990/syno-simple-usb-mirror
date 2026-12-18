@@ -90,7 +90,8 @@ send_usb_io() {
 
 send_list() {
     local config id separator='' RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS RUN_WARNING RUN_WARNING_THRESHOLD
-    local drive_found drive_completed current
+    local drive_found drive_completed current scan=1
+    lock_usb_scan -sn || scan=0
     headers '200 OK' 'application/json'
     printf '{"jobs":['
     for config in "$STATE"/jobs/*/config; do
@@ -105,7 +106,7 @@ send_list() {
             case "$RUN_STATUS" in waiting|running|cancelling|finalizing|checking) RUN_STATUS=interrupted ;; esac
         fi
         drive_found=false drive_completed=
-        if find_drive 2>/dev/null; then
+        if (( scan )) && find_drive 2>/dev/null; then
             drive_found=true
             drive_completed=$(read_usb_finish "$DRIVE" "$KEY") || drive_completed=
         fi
@@ -127,8 +128,10 @@ send_list() {
         printf ',"lastStarted":'; json_string "$LAST_STARTED"
         printf ',"lastSuccess":'; json_string "$LAST_SUCCESS"
         printf ',"driveFound":%s,"driveCompleted":' "$drive_found"; json_string "$drive_completed"
+        if (( ! scan )); then printf ',"usbPaused":true'; fi
         if [[ "$DRIVE_CONFLICT" == true ]]; then printf ',"driveConflict":true'; fi
         if [[ "$drive_found" == true ]]; then
+            if [[ ",$DRIVE_OPTIONS," == *,ro,* ]]; then printf ',"readOnly":true'; fi
             send_usb_io
             if read_usb_space "$DRIVE" "$DRIVE_MOUNT_ID" "$SPACE_THRESHOLD"; then
                 printf ',"usbSpace":{"usage":"%s","freeBytes":%s,"overLimit":%s}' \
@@ -154,10 +157,12 @@ send_choices() {
     done
     printf '],"drives":['
     separator=
-    for item in /volumeUSB*/usbshare*; do
-        usb_valid "$item" || continue
-        printf '%s' "$separator"; json_string "$item"; separator=,
-    done
+    if lock_usb_scan -sn; then
+        for item in /volumeUSB*/usbshare*; do
+            usb_valid "$item" || continue
+            printf '%s' "$separator"; json_string "$item"; separator=,
+        done
+    fi
     printf ']}\n'
 }
 
@@ -208,8 +213,9 @@ create_marker() {
     existing_job
     take_job || busy
     load_job || failed 'Could not read the job.'
+    lock_usb_scan -sn || respond '409 Conflict' 'A USB file system check is in progress.'
     usb_valid "$BODY" && cd -- "$BODY" || bad 'Select a connected USB drive.'
-    take_drive "$BODY" -n || respond '409 Conflict' 'This USB drive is in use.'
+    take_drive "$USB_DEVICE" -n || respond '409 Conflict' 'This USB drive is in use.'
     usb_valid "$BODY" && [[ "$BODY" -ef . ]] || bad 'The USB drive changed.'
     if [[ ! -L ".drvky-mirror-$KEY" && -f ".drvky-mirror-$KEY" ]]; then
         respond '200 OK' 'The key file already exists.'
@@ -219,6 +225,26 @@ create_marker() {
     (set -o noclobber; : > ".drvky-mirror-$KEY") ||
         failed 'Could not create the key file. Check USB write permissions.'
     respond '200 OK' 'Key file created.'
+}
+
+prepare_repair() {
+    local ticket temporary
+    existing_job
+    take_job || busy
+    load_job || failed 'Could not read the job.'
+    lock_usb_scan -sn || respond '409 Conflict' 'A USB file system check is in progress.'
+    find_drive 2>/dev/null || respond '409 Conflict' 'Connect exactly one drive with the key file for this job.'
+    take_drive "$DRIVE_DEVICE" -n || respond '409 Conflict' 'This USB drive is in use.'
+    ticket=$(random_key) && temporary=$(mktemp "$JOB/repair.XXXXXX") ||
+        failed 'Could not prepare USB repair.'
+    # Bind this short-lived, single-use request to the exact mount shown in
+    # the confirmation dialog, even if a rotating drive has the same key.
+    printf '%s %s %s %s\n' "$ticket" "$KEY" "$DRIVE_MOUNT_ID:$DRIVE_DEVICE" "$(date +%s)" > "$temporary" &&
+        mv -f -- "$temporary" "$JOB/repair-ticket" || failed 'Could not prepare USB repair.'
+    headers '200 OK' 'application/json'
+    printf '{"ticket":"%s","key":"%s","mount":"%s","path":' "$ticket" "$KEY" "$DRIVE_MOUNT_ID:$DRIVE_DEVICE"
+    json_string "$DRIVE"
+    printf '}\n'
 }
 
 start_job() {
@@ -295,6 +321,7 @@ case "${REQUEST_METHOD:-}:$ACTION" in
         ;;
     POST:save|POST:prepare|POST:create) save ;;
     POST:marker) create_marker ;;
+    POST:repair-target) prepare_repair ;;
     POST:start) start_job ;;
     POST:stop) stop_job ;;
     POST:delete)

@@ -88,6 +88,7 @@ usb_valid() {
         if [[ "$mount_path" == "$1" ]]; then
             USB_MOUNT_ID=$mount_id
             USB_DEVICE=$device
+            USB_MOUNT_OPTIONS=${remainder%% *}
             read -r _ USB_SOURCE _ <<< "${remainder#* - }"
             return 0
         fi
@@ -109,17 +110,24 @@ find_drive() {
         fi
         DRIVE="$share"
         DRIVE_MOUNT_ID=$USB_MOUNT_ID
+        DRIVE_OPTIONS=$USB_MOUNT_OPTIONS
         DRIVE_DEVICE=$USB_DEVICE
         DRIVE_SOURCE=$USB_SOURCE
     done
     [[ -n "$DRIVE" ]] || { printf '%s\n' 'No USB drive with this key file was found.' >&2; return 1; }
 }
 
+# Discovery reads key files on every drive. Suspend it during an offline
+# check so polling and queued jobs cannot access the partition or pick up
+# another drive with the same key while the first one is unmounted.
+lock_usb_scan() {
+    exec 10>>"$STATE/locks/usb-scan.lock" && flock "$@" 10
+}
+
 take_drive() {
-    local device
-    # Queued workers must not hold the mount open during an offline check.
-    device=$(stat -Lc '%d' "$1") || return 1
-    [[ "$device" =~ ^[0-9]+$ ]] || return 1
+    local device=$1
+    [[ "$device" =~ ^[0-9]+:[0-9]+$ ]] || return 1
+    # Use the mount's device number, without touching the drive while waiting.
     exec 8>>"$STATE/locks/usb-$device.lock" && flock "${2:--x}" 8
 }
 

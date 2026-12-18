@@ -35,6 +35,8 @@ if [[ "$1" == -f ]]; then
     [[ "$TEST_CASE" != syncfs-error ]]
 else
     echo flush >> "$TEST_ROOT/flush"
+    if [[ "$TEST_CASE" == marker-flush-error && -e "$TEST_ROOT/first-flush" ]]; then exit 1; fi
+    if [[ "$TEST_CASE" == marker-flush-error ]]; then touch "$TEST_ROOT/first-flush"; fi
     [[ "$TEST_CASE" != flush-error ]]
 fi
 ''')
@@ -64,8 +66,23 @@ fi
     (root/'devices/8:1').symlink_to(partition)
     exe('stat','if [[ "$2" == "%t:%T" ]]; then echo 8:1; else exec /usr/bin/stat "$@"; fi')
     exe('su','exec /bin/bash -c "$4"')
+    exe('sleep','''
+if [[ "$1" != 5 ]]; then exec /bin/sleep "$@"; fi
+# Record the five-second wait without slowing every test down.
+[[ "$PWD" == "$TEST_ROOT"/synosimpleusbmirror/var/mirror/jobs/* ]] || exit 1
+[[ ! -e /proc/$$/fd/5 ]] || exit 1
+if [[ -n "$TEST_FINISH" ]]; then
+    cp "$TEST_FINISH" "$TEST_ROOT/marker-at-wait" || exit 1
+    cp "$TEST_ROOT/flush" "$TEST_ROOT/flush-at-wait" || exit 1
+fi
+if [[ "$TEST_CASE" == slow-check ]]; then touch "$TEST_ROOT/waiting-for-check"; /bin/sleep 5; fi
+''')
     exe('umount','''
 echo "umount $*" >> "$TEST_ROOT/checks"
+if [[ -n "$TEST_FINISH" ]]; then
+    cp "$TEST_FINISH" "$TEST_ROOT/marker-at-umount" || exit 1
+    cp "$TEST_ROOT/flush" "$TEST_ROOT/flush-at-umount" || exit 1
+fi
 [[ "$TEST_CASE" != busy ]] || exit 1
 cp "$TEST_ROOT/mountinfo" "$TEST_ROOT/previous"
 echo '1 1 0:1 / / rw - tmpfs tmpfs rw' > "$TEST_ROOT/mountinfo"
@@ -73,7 +90,11 @@ echo '1 1 0:1 / / rw - tmpfs tmpfs rw' > "$TEST_ROOT/mountinfo"
     exe('mount','''
 echo "mount $*" >> "$TEST_ROOT/checks"
 [[ "$TEST_CASE" != mount-error ]] || exit 1
-cp "$TEST_ROOT/previous" "$TEST_ROOT/mountinfo"
+if [[ ",$4," == *,ro,* || "$TEST_CASE" == remount-ro ]]; then
+    sed 's/ rw / ro /' "$TEST_ROOT/previous" > "$TEST_ROOT/mountinfo"
+else
+    sed 's/ ro / rw /' "$TEST_ROOT/previous" > "$TEST_ROOT/mountinfo"
+fi
 ''')
     for tool in ('e2fsck','fsck.exfat','fsck.fat'):
         exe(tool,'''
@@ -83,6 +104,19 @@ echo "Checking directory entries ($1)"
 echo 'Diagnostic from stderr' >&2
 echo 'DONE 0'
 if [[ "$TEST_CASE" == check-error ]]; then exit 4; fi
+if [[ "$TEST_CASE" == verify-error && "$1" == -n ]]; then exit 8; fi
+if [[ "$TEST_CASE" == repair-error ]]; then exit 8; fi
+if [[ "$TEST_CASE" == retry || "$TEST_CASE" == retry-old ]]; then
+    if [[ "$1" == -y ]]; then exit 1; fi
+    if ! grep -q '^fsck.exfat -y ' "$TEST_ROOT/checks"; then
+        if [[ "$TEST_CASE" == retry-old ]]; then exit 1; fi
+        exit 4
+    fi
+fi
+if [[ "$TEST_CASE" == remounted && "$1" == -n ]]; then
+    cp "$TEST_ROOT/previous" "$TEST_ROOT/mountinfo"
+    exit 4
+fi
 if [[ "$TEST_CASE" == corrected && "$1" != -n ]]; then exit 1; fi
 if [[ "$TEST_CASE" == slow-check ]]; then sleep 1; fi
 exit 0
@@ -431,29 +465,50 @@ exit 0
     call('save',method='POST',arg=id2,body=checkjob)
     assert jobs()[id2]['checkUsb'] and call('edit',arg=id2).strip()==checkjob
     call('start',method='POST',arg=id2,code=409)
-    checked=pkg/'target/lib/check-usb-v2.sh'
+    checked=pkg/'target/lib/check-usb-v3.sh'
+    previous_check=pkg/'target/lib/check-usb-v2.sh'
     legacy_check=pkg/'target/lib/check-usb.sh'
     checks=root/'checks'
     def check_run(fs='ext4',case='',code=0,helper=checked,warning=False):
         mounts.write_text(entry.replace('ext4',fs))
         (root/'mounts').write_text(f'{node} {usb} {fs} rw,nosuid,nodev 0 0\n')
         checks.write_text('')
-        script(helper,id2,k2,TEST_CASE=case,code=code)
+        flushes=(root/'flush').read_text()
+        (root/'marker-at-umount').unlink(missing_ok=True)
+        (root/'marker-at-wait').unlink(missing_ok=True)
+        script(helper,id2,k2,TEST_CASE=case,code=code,TEST_FINISH=str(finish2))
         expected='warning' if warning else 'success' if code==0 else 'error'
         assert jobs()[id2]['status']==expected,call('log',arg=id2)
+        if case in ('fail','flush-error','marker-flush-error'):
+            assert not (root/'marker-at-wait').exists()
+        else:
+            assert (root/'flush-at-wait').read_text()==flushes+'flush\nflush\n'
+            assert (root/'marker-at-wait').read_bytes()==finish2.read_bytes()
+        if checks.read_text().startswith('umount '):
+            assert (root/'flush-at-umount').read_text()==flushes+'flush\nflush\n'
+            assert (root/'marker-at-umount').read_bytes()==finish2.read_bytes()
+            assert re.fullmatch(r'\d{4}(?:-\d{2}){5}\n',finish2.read_text())
+            log=call('log',arg=id2)
+            assert log.index('completion marker were flushed') < log.index('USB file system check')
+            assert 'USB log unavailable' not in log
+        assert not any(term in usb_log() for term in ('USB file system check', 'check completed',
+            'Diagnostic from stderr', 'Running fsck', 'repair skipped', 'remounted', 'previous checker'))
         return checks.read_text().splitlines()
     def usb_log():
         path=call('log',arg=id2).split('USB log: ')[1].splitlines()[0]
         return Path(path).read_text()
-    check_run(helper=legacy_check)
-    assert 'USB ext4 check completed' in call('log',arg=id2)
+    for helper in (legacy_check,previous_check):
+        check_run(helper=helper)
+        assert 'USB ext4 check completed' in call('log',arg=id2)
+        assert 'Actions → Edit' in call('log',arg=id2)
     # Use an absent command name so a checker on the test host cannot be used.
     missing=mock/'check-missing'
-    missing.write_text(checked.read_text().replace('tool=fsck.exfat;', 'tool=fsck.exfat-unavailable;'))
+    missing.write_text(checked.read_text().replace('tool=fsck.exfat', 'tool=fsck.exfat-unavailable')
+                       .replace('available exfatfsck','available exfatfsck-unavailable'))
     missing.chmod(0o755)
     finish2.write_text('prior result\n')
     assert check_run('exfat',helper=missing,warning=True)==[]
-    assert 'fsck.exfat-unavailable' in call('log',arg=id2) and 'WARNING' in usb_log()
+    assert 'fsck.exfat-unavailable' in call('log',arg=id2) and 'WARNING' not in usb_log()
     assert finish2.read_text()!='prior result\n' and history(id2)[1]==jobs()[id2]['updated']
     assert (root/'system-log').read_text().splitlines()[-1].startswith('sys warn ')
     assert (root/'notify').read_text().splitlines()[-1].endswith('notification:warning')
@@ -465,38 +520,100 @@ exit 0
     space.write_text('85200 14800\n')
     assert check_run('exfat',helper=missing,warning=True)==[]
     assert jobs()[id2]['warning']=='both' and jobs()[id2]['warningThreshold']==84
-    for log in (call('log',arg=id2),usb_log(),(root/'system-log').read_text().splitlines()[-1]):
+    for log in (call('log',arg=id2),(root/'system-log').read_text().splitlines()[-1]):
         assert '85.2%' in log and '84%' in log and 'skipped' in log, log
+    assert '85.2%' in usb_log() and 'skipped' not in usb_log()
+    assert usb_log().startswith('Start: ') and usb_log().index('Copy pass finished') < usb_log().index('85.2%')
     assert (root/'notify').read_text().splitlines()[-1].endswith('notification:combined_warning')
     check_run(warning=True)
     assert jobs()[id2]['warning']=='space' and '85.2%' in usb_log()
-    assert usb_log().index('USB ext4 check completed') < usb_log().index('85.2%')
+    assert call('log',arg=id2).index('85.2%') < call('log',arg=id2).index('USB ext4 check completed')
     space.write_text('65000 35000\n')
-    for helper in (legacy_check,checked):
+    for helper in (legacy_check,previous_check,checked):
         assert check_run('ntfs',helper=helper,warning=True)==[]
-        assert 'WARNING' in call('log',arg=id2) and 'ntfs' in usb_log()
+        assert 'WARNING' in call('log',arg=id2) and 'ntfs' not in usb_log()
     for fs,command in [('ext4','e2fsck -f -p'),('exfat','fsck.exfat -a'),('vfat','fsck.fat -a')]:
         ops=check_run(fs,'corrected')
         assert ops[:2]==[f'umount {usb}',f'{command} {node}'],ops
         assert ops[-1]==f'mount -t {fs} -o rw,nosuid,nodev {node} {usb}',ops
-        for log in (call('log',arg=id2),usb_log()):
-            assert 'USB '+fs+' check completed' in log
-            assert 'Checking directory entries' in log and 'Diagnostic from stderr' in log
-            assert 'DONE 0' in log and 'exited with code 1' in log
-            if fs!='ext4': assert 'Checking directory entries (-n)' in log
-    print('OK: missing tools warn without unmounting, RC3 compatibility and detailed NAS/USB repair logs',flush=True)
+        log=call('log',arg=id2)
+        assert 'USB '+fs+' check completed' in log and 'Actions → Edit' not in log
+        assert 'Checking directory entries' in log and 'Diagnostic from stderr' in log
+        assert 'DONE 0' in log and 'exited with code 1' in log
+        if fs!='ext4': assert 'Checking directory entries (-n)' in log
+        assert not any(' -y ' in op for op in ops)
+    print('OK: missing tools, legacy DSM tasks, marker flushed before unmount, NAS-only repair logs',flush=True)
+    def exfat_flags(case,code=0):
+        ops=check_run('exfat',case,code)
+        return [s.split()[1] for s in ops if s.startswith('fsck.exfat ')]
+    assert exfat_flags('clean')==['-a','-n']
+    for case in ('retry','retry-old'):
+        assert exfat_flags(case)==['-a','-n','-y','-n']
+        assert 'Read-only verification passed' in call('log',arg=id2)
+        assert 'mounted read-write' in call('log',arg=id2)
+    assert exfat_flags('check-error',1)==['-a','-n','-y','-n']
+    assert 'remounted read-only' in call('log',arg=id2)
+    assert ' -o ro,nosuid,nodev ' in checks.read_text()
+    assert exfat_flags('repair-error',1)==['-a']
+    assert exfat_flags('verify-error',1)==['-a','-n']
+    assert exfat_flags('remounted',1)==['-a','-n']
+    assert 'still mounted' in call('log',arg=id2)
+    assert exfat_flags('remount-ro',1)==['-a','-n']
+    assert 'still read-only' in call('log',arg=id2)
+    before=(root/'calls').read_bytes()
+    script(checked,id2,k2,code=1)
+    assert 'already read-only' in call('log',arg=id2) and (root/'calls').read_bytes()==before
+    print('OK: exFAT repair retry, offline checks, verification and read-only safety',flush=True)
+    def repair_target(job):
+        target=json.loads(call('repair-target',method='POST',arg=job))
+        assert target['mount']=='35:8:1' and target['path']==str(usb)
+        return job,target['key'],target['mount'],target['ticket']
+    def usb_files():
+        return {p:(p.stat().st_mtime_ns,p.read_bytes()) for p in usb.rglob('*') if p.is_file()}
+    snapshots=usb_files()
+    last=history(id2)
+    assert jobs()[id2]['readOnly']
+    (root/'mounts').write_text(f'{node} {usb} exfat ro,nosuid,nodev 0 0\n')
+    checks.write_text('')
+    args=repair_target(id2)
+    script(checked,*args,TEST_CASE='retry')
+    assert ' -o rw,nosuid,nodev ' in checks.read_text()
+    assert 'Running fsck.exfat -y' in call('log',arg=id2)
+    assert jobs()[id2]['status']=='repaired' and not jobs()[id2].get('readOnly')
+    assert history(id2)==last
+    checks.write_text('')
+    script(checked,*args,code=1)
+    assert 'expired or changed' in call('log',arg=id2)
+    args=repair_target(id2)
+    mounts.write_text(entry.replace('35 23','37 23'))
+    script(checked,*args,code=1)
+    assert checks.read_text()=='' and jobs()[id2]['status']=='repair_error'
+    mounts.write_text(entry.replace('ext4','exfat'))
+    (root/'mounts').write_text(f'{node} {usb} exfat rw,nosuid,nodev 0 0\n')
+    script(missing,*repair_target(id2),code=69)
+    assert checks.read_text()=='' and jobs()[id2]['status']=='repair_skipped'
+    # Manual repair is independent of the automatic setting and the schedule.
+    previous_history=history(id1)
+    script(checked,*repair_target(id1))
+    assert history(id1)==previous_history and jobs()[id1]['status']=='repaired'
+    assert history(id2)==last and usb_files()==snapshots and (root/'calls').read_bytes()==before
+    print('OK: manual repair reopens a verified read-only partition and preserves USB files and backup timestamps',flush=True)
     finish2.write_text('prior result\n')
     previous_success=history(id2)[1]
     assert check_run(case='fail',code=1)==[]
     assert check_run(case='flush-error',code=1)==[]
+    assert finish2.read_text()=='prior result\n'
+    assert check_run(case='marker-flush-error',code=1)==[]
+    assert 'Could not write or flush the completion marker' in call('log',arg=id2)
+    finish2.write_text('prior result\n')
     assert check_run(case='busy',code=1)==[f'umount {usb}']
     assert 'busy' in call('log',arg=id2)
-    assert ',ro ' in check_run(case='check-error',code=1)[-1]
+    assert ' -o ro,' in check_run(case='check-error',code=1)[-1]
     assert 'Diagnostic from stderr' in call('log',arg=id2) and 'exit 4' in call('log',arg=id2)
     check_run(case='mount-error',code=1)
     assert 'Could not safely remount' in call('log',arg=id2)
     mounts.write_text(entry)
-    assert history(id2)[1]==previous_success and finish2.read_text()=='prior result\n'
+    assert history(id2)[1]==previous_success and finish2.read_text()!='prior result\n'
     checks.write_text('')
     mounts.write_text(entry+entry.replace('35 23','36 23').replace(str(usb),str(root/'bind')))
     script(checked,id2,k2,code=1)
@@ -511,11 +628,25 @@ exit 0
     (ns.parent/'mountinfo').write_text('2 1 0:2 / / rw - tmpfs tmpfs rw\n')
     script(checked,id2,k1,code=1)
     assert checks.read_text()=='' and 'authorization does not match' in call('log',arg=id2)
+    started_check=time.monotonic()
     run=subprocess.Popen([checked,id2,k2],env=env|{'TEST_CASE':'slow-check'})
     try:
         wait(id2,'checking')
+        for _ in range(100):
+            if (root/'waiting-for-check').exists(): break
+            time.sleep(.01)
+        assert (root/'waiting-for-check').exists()
+        assert all(row['usbPaused'] and not row['driveFound'] and 'usbSpace' not in row for row in jobs().values())
+        assert json.loads(call('choices'))['drives']==[]
+        call('marker',method='POST',arg=id1,body=str(usb),code=409)
+        call('repair-target',method='POST',arg=id1,code=409)
         call('stop',method='POST',arg=id2,code=409)
+        start(id1)
+        wait(id1,'waiting')
+        assert 'USB destination' not in call('log',arg=id1)
         assert run.wait(timeout=10)==0,call('log',arg=id2)
+        assert time.monotonic()-started_check>=5
+        wait(id1,'success')
     finally:
         if run.poll() is None: run.terminate(); run.wait(timeout=10)
     (root/'rsync-started').unlink(missing_ok=True)
@@ -551,6 +682,7 @@ exit 0
     mounts.write_text(entry+other_entry)
     conflict=jobs()[id1]
     assert conflict['driveConflict'] and not conflict['driveFound'] and 'usbSpace' not in conflict
+    call('repair-target',method='POST',arg=id1,code=409)
     start(id1)
     wait(id1,'error')
     assert 'Multiple USB drives' in call('log',arg=id1) and (root/'calls').read_bytes()==before

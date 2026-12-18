@@ -47,7 +47,11 @@ th:last-child,td.actions{text-align:right;width:1%}
 @media(max-width:1280px){th,td{padding:8px 7px}.timestamp{white-space:normal;display:inline-block;min-width:10ch}}
 @media(max-width:1050px){main{padding:12px}th,td{padding:8px 5px}table{font-size:13px}}
 [data-state=running]{color:#1663a5;white-space:nowrap}[data-state=error],[data-state=interrupted],#feedback[data-error=true]{color:#a52527}
-[data-state=success]{color:#13734c}
+[data-state=success],[data-state=repaired]{color:#13734c}
+[data-state=repair_error],#repair-error{color:#a52527}
+[data-state=repair_skipped],.drive-status strong{color:#865000}
+.drive-status strong{display:block}
+#repair-target{overflow-wrap:anywhere}
 [data-state=warning]{color:#865000;font-weight:600;min-width:155px}
 [data-state=warning] small{display:block;color:inherit;font-weight:400;margin-top:3px}
 #feedback:not(:empty){margin-top:8px}
@@ -176,6 +180,12 @@ Backups are unencrypted and have no version history.
 <p><strong>Actions → Cancel</strong> stops a queued or running job. It cannot undo changes already made. Wait for flushing and repairs to finish before unplugging the drive.</p>
 </details>
 <details>
+<summary>What happens to unfinished files after an interruption?</summary>
+<p>rsync writes a temporary file next to the destination and renames it when the transfer finishes. A normal <strong>Cancel</strong> usually removes the temporary file. An older copy usually remains available until the rename. Completed changes and deletions stay in place.</p>
+<p>A lost USB connection or power failure can leave a hidden file such as <code>.Backup.bin.tqAwYm</code> or damage the file system. A name alone cannot identify an incomplete file. Keep any files you need and check the drive before using it again. Avoid deleting hidden files by hand.</p>
+<p>Reconnect the same drive and run the same job. rsync copies the file again if needed. The next successful deletion pass removes a leftover inside a mirrored share if it is absent from the source and not excluded. Look for <code>*deleting</code> in <strong>Actions → Log</strong>. By default cleanup follows copying, so leave enough space for the new copy. With delete-before enabled, cleanup comes first for each share.</p>
+</details>
+<details>
 <summary>Set the USB space warning</summary>
 <p>Use <strong>Actions → Edit</strong> to set a whole percentage from 1 to 100 for this job. The default is 90%. At exactly the set value there is no warning. Set 100% to turn space warnings off.</p>
 <p><strong>Usage</strong> and <strong>Free Space</strong> show the current destination partition. The status shows the result of the last backup. Open <strong>Actions → Log</strong> to see why it warned or failed.</p>
@@ -183,7 +193,10 @@ Backups are unencrypted and have no version history.
 <details>
 <summary>Delete before copying or check the file system</summary>
 <p>Both options are off by default. To free space before copying each share, enable <strong>Delete obsolete files before copying each share</strong>. Deletions are permanent even if copying fails.</p>
-<p>USB repair requires DSM authorization and can change files. Close open files on the drive. After a successful copy and flush, the job temporarily unmounts the partition for repair. If a tool is missing, it leaves the drive mounted and reports a warning. A busy partition or failed repair causes an error.</p>
+<p>Close open files before the backup. The app closes the USB log, writes the completion marker, flushes pending writes and waits five seconds before unmounting. USB discovery and polling pause until the check finishes. The time under <strong>USB drive</strong> records the copy. A later repair failure still makes the job fail. Repair output appears only in <strong>Actions → Log</strong> on the NAS.</p>
+<p>On exFAT, the app checks the result of automatic repair. If errors remain, it retries once with automatic confirmation (<code>-y</code>). <strong>Repair can truncate or remove damaged files.</strong> To update an older task, open DSM over HTTPS, choose <strong>Actions → Edit</strong>, confirm with your DSM password and save once.</p>
+<p>A missing tool leaves the partition mounted and triggers a warning. A busy partition stops the check. After a successful repair DSM mounts the partition read-write. If repair cannot be verified, the app attempts a read-only remount.</p>
+<p><strong>Actions → Repair USB now</strong> also works on a read-only partition. First save important readable files elsewhere. Connect only the matching drive, check the displayed USB path and confirm with your DSM password over HTTPS. This action works independently of the automatic setting. It leaves backup timestamps unchanged and runs no copy or deletion pass.</p>
 </details>
 <details>
 <summary>Recover files or delete a job</summary>
@@ -222,12 +235,28 @@ Backups are unencrypted and have no version history.
 <label><input id="delete-first" type="checkbox"> Delete obsolete files before copying each share</label>
 <p class="hint">Frees up USB space. Deletions cannot be undone if copying fails.</p>
 <label><input id="check-usb" type="checkbox"> Check and repair the USB file system after backup</label>
-<p class="hint" id="check-info" hidden>After copying, DSM temporarily unmounts the partition for repair. Repair can change files. If a required tool is unavailable, the backup finishes with a warning and the drive stays mounted.</p>
-<p id="check-upgrade" hidden>Save with your DSM password to enable detailed repair logs for this existing task.</p>
+<p class="hint" id="check-info" hidden>DSM temporarily unmounts the partition after the mirror and completion marker are flushed. If exFAT errors remain, repair retries with automatic confirmation (-y). <strong>Damaged files may be shortened or deleted.</strong> A missing tool leaves the drive mounted and triggers a warning. Repair details stay in the NAS job log.</p>
+<p id="check-upgrade" hidden>Save once with your DSM password to authorize the updated automatic exFAT repair and detailed NAS logs. Your schedule is preserved.</p>
 <label id="check-auth" hidden>DSM password to authorize the task change
 <input id="check-password" type="password" autocomplete="off"></label>
 <div class="dialog-actions"><button type="button" data-close="editor">Cancel</button><button class="primary">Save</button></div>
 <p id="edit-error" role="alert"></p>
+</form>
+</dialog>
+<dialog id="repair-dialog" aria-labelledby="repair-title">
+<form id="repair-form" autocomplete="off">
+<h2 id="repair-title">Repair USB now</h2>
+<p id="repair-target"></p>
+<p>Close open files on this partition. DSM will unmount it, check and repair the file system, then mount it read-write if successful. Details appear in the NAS job log.</p>
+<p><strong>Repair can truncate or remove damaged files.</strong> On exFAT the app may automatically confirm repairs (-y). Save important files elsewhere first.</p>
+<p>No backup will run. The completion marker and backup timestamps stay unchanged. Do not disconnect the drive.</p>
+<label for="repair-password">Password for your DSM account</label>
+<input id="repair-password" type="password" autocomplete="off" required>
+<p id="repair-error" role="alert"></p>
+<div class="dialog-actions">
+<button type="button" data-close="repair-dialog" autofocus>Cancel</button>
+<button id="repair-confirm" class="primary">Confirm and repair</button>
+</div>
 </form>
 </dialog>
 <dialog id="marker">

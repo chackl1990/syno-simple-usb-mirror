@@ -7,6 +7,7 @@ const labels = {
   cancelling: 'Cancelling', finalizing: 'Flushing writes', checking: 'Checking USB',
   cancelled: 'Cancelled', interrupted: 'Interrupted', success: 'Succeeded', error: 'Failed',
   warning: 'Succeeded with warning',
+  repaired: 'USB repair succeeded', repair_error: 'USB repair failed', repair_skipped: 'USB repair skipped',
 };
 const activeStates = ['waiting', 'running', 'cancelling', 'finalizing', 'checking'];
 let editId = '';
@@ -21,6 +22,8 @@ const usbSamples = new Map();
 let scheduleJob = null;
 let scheduleBusy = false;
 let rightsBusy = false;
+let repairBusy = false;
+let repairTarget = null;
 let openActionMenu = null;
 
 async function request(action, id = '', method = 'GET', body) {
@@ -35,7 +38,7 @@ async function request(action, id = '', method = 'GET', body) {
     },
   });
   if (!response.ok) throw new Error((await response.text()).trim());
-  return ['list', 'choices'].includes(action) ? response.json() : response.text();
+  return ['list', 'choices', 'repair-target'].includes(action) ? response.json() : response.text();
 }
 
 function feedback(message, error = false) {
@@ -82,8 +85,10 @@ function populateActions(job) {
   const buttons = [
     action('Run', async () => {
       if (!job.checkUsb) return change('start', job.id);
-      await DsmSchedule.runChecked(job);
-      feedback('Backup requested in DSM Task Scheduler.');
+      const previousChecker = await DsmSchedule.runChecked(job);
+      feedback(previousChecker
+        ? 'Backup requested with the previous checker. Save via Actions → Edit to authorize the new automatic exFAT repair.'
+        : 'Backup requested in DSM Task Scheduler.');
       await refresh();
     }, active),
     action('Cancel', async () => {
@@ -93,6 +98,7 @@ function populateActions(job) {
     action('Edit', () => edit(job.id), active),
     action('Schedule', () => openSchedule(job)),
     action('Key file', () => marker(job.id), active),
+    action('Repair USB now', () => openRepair(job), active || !job.driveFound || job.usbPaused || repairBusy),
     action('Log', () => showLog(job)),
     action('Delete', () => {
       if (window.confirm('Delete job “' + job.name + '”? USB data will be kept.')) {
@@ -203,11 +209,14 @@ function render(jobs) {
       drive.textContent = 'Multiple matching drives. Connect only one at a time.';
     } else if (job.status === 'checking' && !job.driveFound) {
       drive.textContent = 'Offline for check';
+    } else if (job.usbPaused) {
+      drive.textContent = 'USB polling paused';
     } else if (job.driveCompleted) {
       drive.replaceChildren('Last completed ', timestamp(job.driveCompleted));
     } else {
       drive.textContent = job.driveFound ? 'Not yet completed' : 'Drive not found';
     }
+    if (job.readOnly) drive.appendChild(document.createElement('strong')).textContent = 'Read-only';
     read.className = write.className = 'speed';
     [read.textContent, write.textContent] = usbRates(job);
     usage.className = free.className = 'capacity';
@@ -222,7 +231,8 @@ function render(jobs) {
     trigger.onclick = () => toggleActions(job, trigger);
     if (openActionMenu?.trigger === trigger &&
         (openActionMenu.job.status !== job.status || openActionMenu.job.name !== job.name ||
-         openActionMenu.job.checkUsb !== job.checkUsb)) {
+         openActionMenu.job.checkUsb !== job.checkUsb || openActionMenu.job.driveFound !== job.driveFound ||
+         openActionMenu.job.usbPaused !== job.usbPaused)) {
       openActionMenu.job = job;
       populateActions(job);
     }
@@ -263,6 +273,7 @@ async function refresh() {
     render(jobs);
     if ($('feedback').textContent.startsWith('Connecting to DSM')) feedback('');
     if (logId) await refreshLog(logId);
+    if (!repairBusy && DsmRepair.pending()) await checkRepairResult();
   } catch (error) {
     feedback(error.message, true);
   } finally {
@@ -338,6 +349,65 @@ async function showLog(job) {
   await refreshLog(job.id);
 }
 
+async function checkRepairResult() {
+  const id = DsmRepair.pending();
+  if (!id || repairBusy) return;
+  repairBusy = true;
+  try {
+    const result = await DsmRepair.completed(id);
+    if (!result) return;
+    await DsmRepair.remove(id);
+    await request('rights-clear', id, 'POST');
+    DsmRepair.forget(id);
+    feedback(result.exit === 0 ? 'USB repair completed. Backup timestamps are unchanged.'
+      : result.exit === 69 ? 'USB repair skipped. See Actions → Log for details.'
+      : 'USB repair failed. Check Actions → Log and External Devices in DSM.', result.exit !== 0);
+  } finally {
+    repairBusy = false;
+  }
+}
+
+async function openRepair(job) {
+  if (window.location.protocol !== 'https:') throw new Error('Open DSM over HTTPS to repair USB drives.');
+  if (repairBusy || DsmRepair.pending()) throw new Error('A manual USB repair is already pending.');
+  const target = await request('repair-target', job.id, 'POST');
+  repairTarget = { job, target };
+  $('repair-target').textContent = job.name + ' · ' + target.path;
+  $('repair-password').value = '';
+  $('repair-error').textContent = '';
+  $('repair-dialog').showModal();
+}
+
+$('repair-dialog').addEventListener('cancel', (event) => {
+  if (repairBusy) event.preventDefault();
+});
+$('repair-dialog').addEventListener('close', () => {
+  $('repair-password').value = '';
+  repairTarget = null;
+});
+$('repair-form').onsubmit = async (event) => {
+  event.preventDefault();
+  if (!repairTarget || repairBusy) return;
+  const { job, target } = repairTarget;
+  const password = $('repair-password').value;
+  $('repair-password').value = '';
+  repairBusy = true;
+  $('repair-confirm').disabled = $('repair-form').querySelector('[data-close]').disabled = true;
+  try {
+    const { ticket, key, mount } = target;
+    await DsmRepair.requestRun(password, { job: job.id, ticket, key, mount });
+    $('repair-dialog').close();
+    feedback('Manual repair requested. Leave the USB drive connected.');
+    await showLog(job);
+  } catch (error) {
+    $('repair-error').textContent = error.message;
+  } finally {
+    repairBusy = false;
+    $('repair-confirm').disabled = $('repair-form').querySelector('[data-close]').disabled = false;
+  }
+  await refresh();
+};
+
 function updateCheckFields() {
   const enabled = $('check-usb').checked;
   const changed = legacyCheck || (enabled ? $('key').value : '') !== originalCheckKey;
@@ -372,7 +442,7 @@ async function edit(id = '') {
   $('delete-first').checked = options[0] === '1';
   $('check-usb').checked = options[1] === '1';
   $('space-threshold').value = options[2] ?? $('space-threshold').defaultValue;
-  originalCheckKey = $('check-usb').checked ? key : '';
+  originalCheckKey = task?.checkKey || '';
   updateCheckFields();
   $('edit-error').textContent = '';
   for (const label of $('sources').querySelectorAll('label')) label.remove();

@@ -3,14 +3,16 @@ source /var/packages/synosimpleusbmirror/target/lib/common.sh || exit 1
 
 mode=$1
 id=$2
-if [[ "$mode" == scheduled || "$mode" == checked ]]; then
+if [[ "$mode" == scheduled || "$mode" == checked || "$mode" == repair ]]; then
     open_job "$2" && [[ -f "$JOB/config" ]] || exit 1
     take_lifecycle -s && [[ -f "$ENABLED" ]] && take_job || exit 1
     [[ -f "$JOB/config" ]] || exit 1
     # Only the authorized DSM task supplies these two private pipes.
-    if [[ "$mode" == checked ]]; then exec 3<&0 4>&1; fi
+    if [[ "$mode" != scheduled ]]; then exec 3<&0 4>&1; fi
     exec </dev/null >>"$JOB/last.log" 2>&1
-    begin_run || { echo 'Could not initialize the backup run.' >&2; exit 1; }
+    if [[ "$mode" != repair ]]; then
+        begin_run || { echo 'Could not initialize the backup run.' >&2; exit 1; }
+    fi
 else
     open_job "$2" &&
         [[ "$JOB/run.lock" -ef "/proc/$$/fd/9" && "$STATE/lifecycle.lock" -ef "/proc/$$/fd/7" ]] ||
@@ -20,14 +22,14 @@ fi
 if [[ "$mode" == scheduled || "$mode" == checked || "$mode" == web ]]; then
     # Use a dedicated process group for each run, including scheduled runs.
     set -m
-    "$TARGET/bin/run-backup" worker "$id" "$mode" &
+    "$TARGET/bin/run-backup" worker "$id" "$mode" "$3" &
     child=$!
     set +m
     trap 'kill -TERM -- "-$child" 2>/dev/null || true; wait "$child"; exit 1' INT TERM
     wait "$child"
     exit "$?"
 fi
-[[ "$mode" == worker ]] || exit 1
+[[ "$mode" == worker || "$mode" == repair ]] || exit 1
 check_skipped=0
 space_warning=
 
@@ -80,7 +82,7 @@ abort_run() {
     trap '' INT TERM
     printf '%s\n' 'Backup cancelled.'
     if [[ -e "/proc/$$/fd/5" ]]; then
-        printf '%s\n' 'Backup cancelled.' >&5
+        printf '%s\n' 'Backup cancelled.' >>/proc/self/fd/5
     fi
     if [[ -e "/proc/$$/fd/8" ]]; then
         flush_usb || printf '%s\n' 'Could not flush pending writes after cancellation.' >&2
@@ -110,31 +112,31 @@ read_check_result() {
     return 1
 }
 
-usb_log_writable() {
-    local first
-    [[ -f "$USB_LOG_PATH" && -w "$USB_LOG_PATH" && ! -L "$USB_LOG_PATH" && ! -L "${USB_LOG_PATH%/*}" ]] &&
-        IFS= read -r first < "$USB_LOG_PATH" && [[ "$first" == "Start: $stamp" ]]
-}
-
 check_space() {
     if ! read_usb_space "$DRIVE" "$USB_MOUNT_ID" "$SPACE_THRESHOLD"; then
         echo 'USB space information unavailable.'
     elif [[ "$USB_OVER_LIMIT" == true ]]; then
         space_warning="USB usage exceeds $SPACE_THRESHOLD% ($USB_USAGE used)."
         printf 'WARNING — %s\n' "$space_warning"
-        if ! usb_log_writable || ! printf 'WARNING — %s\n' "$space_warning" >> "$USB_LOG_PATH"; then
+        # tee writes through a separate file description. Reopen in append
+        # mode so the warning cannot overwrite the start of the copy log.
+        if ! printf 'WARNING — %s\n' "$space_warning" >>/proc/self/fd/5; then
             echo 'Could not append the space warning to the USB log.'
         fi
     fi
 }
 
-check_after_copy() {
-    local offset code
+check_partition() {
+    local code
     write_status checking || return 1
-    offset=$(stat -Lc '%s' "$JOB/last.log") || return 1
     echo 'USB file system check and repair requested.'
+    if [[ "$1" != v3 ]]; then
+        echo 'This DSM task uses an older checker. Save the job via Actions → Edit over HTTPS to authorize the new automatic exFAT repair and diagnostics.'
+    fi
     # Release the mount, but keep the job, drive and lifecycle locks until completion.
-    cd -- "$JOB" || return 1
+    cd -- "$JOB" && lock_usb_scan -x || return 1
+    echo 'Waiting 5 seconds with USB access paused before the offline check.'
+    sleep 5 || return 1
     printf '%s %s\n' "$DRIVE_MOUNT_ID" "$KEY" >&4 || return 1
     read_check_result
     code=$?
@@ -143,14 +145,50 @@ check_after_copy() {
             echo 'The original USB partition was not restored.'
             return 1
         }
-    # The USB log had to be closed for the offline check. Replay just this
-    # section from the NAS after verifying the original log is still writable.
-    if usb_log_writable && tail -c "+$((offset + 1))" "$JOB/last.log" >> "$USB_LOG_PATH"; then
-        return "$code"
+    if (( code == 0 && ! check_skipped )) && [[ ",$USB_MOUNT_OPTIONS," != *,rw,* ]]; then
+        echo 'The USB partition is still read-only. Check External Devices in DSM.'
+        return 1
     fi
-    echo 'USB log unavailable. The check output is in the NAS job log.'
+    if (( code == 0 && ! check_skipped )); then
+        echo 'The original USB partition is mounted read-write.'
+    fi
     return "$code"
 }
+
+manual_repair() {
+    local mount=$1 ticket=$2 expected authorized target issued now
+    printf '\n[%s] Manual USB repair requested. No backup will run.\n' "$(date '+%Y-%m-%d %H:%M:%S')"
+    load_job && read -r expected authorized target issued < "$JOB/repair-ticket" &&
+        [[ "$expected" == "$ticket" && "$authorized" == "$KEY" && "$target" == "$mount" &&
+           "$issued" =~ ^[0-9]+$ ]] && rm -- "$JOB/repair-ticket" &&
+        now=$(date +%s) && (( now >= issued && now - issued <= 300 )) || {
+            echo 'Repair request expired or changed. Confirm the drive again.'
+            return 1
+        }
+    lock_usb_scan -sn && find_drive && [[ "$DRIVE_MOUNT_ID:$DRIVE_DEVICE" == "$mount" ]] &&
+        take_drive "$DRIVE_DEVICE" -n || {
+            echo 'USB drive changed or busy. Repair cancelled.'
+            return 1
+        }
+    exec 10>&-
+    printf 'USB repair target: %s\n' "$DRIVE"
+    check_partition v3 || return 1
+    if (( check_skipped )); then return 69; fi
+    return 0
+}
+
+# A separate one-shot DSM task can repair even a read-only mount. It never
+# opens a USB log, runs rsync or updates either backup timestamp.
+if [[ "$mode" == repair ]]; then
+    manual_repair "$3" "$4"
+    code=$?
+    case "$code" in
+        0) write_status repaired ;;
+        69) write_status repair_skipped ;;
+        *) write_status repair_error ;;
+    esac || exit 1
+    exit "$code"
+fi
 
 trap abort_run INT TERM
 record_worker || finish 1
@@ -160,12 +198,17 @@ if [[ "$CHECK_USB" == 1 && "$3" != checked ]]; then
     echo 'Save the backup again to authorize file system checks in DSM.'
     finish 1
 fi
-find_drive || finish 1
+lock_usb_scan -s && find_drive || finish 1
+exec 10>&-
 printf 'USB destination: %s\nWaiting for the USB drive lock.\n' "$DRIVE"
-take_drive "$DRIVE" || finish 1
+take_drive "$DRIVE_DEVICE" || finish 1
 usb_valid "$DRIVE" && [[ "$USB_DEVICE" == "$DRIVE_DEVICE" && "$USB_SOURCE" == "$DRIVE_SOURCE" ]] &&
     cd -- "$DRIVE" && [[ "$DRIVE" -ef . && -f ".drvky-mirror-$KEY" && ! -L ".drvky-mirror-$KEY" ]] || finish 1
 DRIVE_MOUNT_ID=$USB_MOUNT_ID
+if [[ ",$USB_MOUNT_OPTIONS," == *,ro,* ]]; then
+    echo 'USB partition is already read-only. Preserve readable files and use Actions → Repair USB now before backing up.'
+    finish 1
+fi
 stamp=$(date '+%Y-%m-%d-%H-%M-%S')
 if [[ -f ".mirror-log-$KEY/$stamp.log" ]]; then
     sleep 1
@@ -188,7 +231,6 @@ set -o pipefail
     (( mirror_status == 0 ))
 } 2>&1 | tee -a /proc/self/fd/5
 result=$?
-exec 5>&-
 # Flush pending writes and, on success, persist the completion marker.
 # Cancellation and this transition use the same lock.
 take_control || finish 1
@@ -205,19 +247,19 @@ if ! usb_valid "$DRIVE" || [[ "$USB_MOUNT_ID" != "$DRIVE_MOUNT_ID" || ! "$DRIVE"
     echo 'The USB drive became unavailable after flushing pending writes.' >&2
     result=1
 fi
-if (( result == 0 && CHECK_USB == 1 )); then
-    check_after_copy || finish 1
-    write_status finalizing || finish 1
+(( result == 0 )) || finish "$result"
+# Finish all USB writes before releasing the partition. Only the NAS job log
+# records the subsequent check, including warnings and remount failures.
+check_space
+exec 5>&-
+if [[ ! -f ".drvky-mirror-$KEY" || -L ".drvky-mirror-$KEY" ]] ||
+    ! write_usb_finish "$KEY" || ! usb_valid "$DRIVE" ||
+    [[ "$USB_MOUNT_ID" != "$DRIVE_MOUNT_ID" || ! "$DRIVE" -ef . ]]; then
+    echo 'Could not write or flush the completion marker.' >&2
+    finish 1
 fi
-if (( result == 0 )); then
-    # Measure after any offline repair, then flush the warning with the marker.
-    check_space
-    if [[ -f ".drvky-mirror-$KEY" && ! -L ".drvky-mirror-$KEY" ]] &&
-        write_usb_finish "$KEY" && usb_valid "$DRIVE" && [[ "$DRIVE" -ef . ]]; then
-        echo 'Backup finished successfully. Pending writes and the completion marker were flushed.'
-    else
-        echo 'Could not write or flush the completion marker.' >&2
-        result=1
-    fi
+echo 'Mirror complete. Pending writes and the completion marker were flushed.'
+if (( CHECK_USB == 1 )); then
+    check_partition "$4" || finish 1
 fi
-finish "$result"
+finish 0

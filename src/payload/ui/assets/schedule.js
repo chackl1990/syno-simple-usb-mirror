@@ -3,7 +3,14 @@
 const DsmSchedule = (() => {
   const taskApi = 'SYNO.Core.TaskScheduler';
   const weekdays = [0, 1, 2, 3, 4, 5, 6];
+  const notificationDefaults = { notify_enable: false, notify_mail: '', notify_if_error: false };
   const parse = (value) => typeof value === 'string' ? JSON.parse(value) : value;
+
+  function flag(value) {
+    if ([true, 1, '1', 'true'].includes(value)) return true;
+    if ([false, 0, '0', 'false'].includes(value)) return false;
+    return null;
+  }
 
   async function webApi(api, version, method, fields = {}) {
     const token = window.parent.SYNO?.SDS?.Session?.SynoToken;
@@ -90,6 +97,8 @@ const DsmSchedule = (() => {
         const script = normalizeScript(extra?.script);
         const legacy = await isLegacyTask(script, job.id);
         if (String(task?.id) === String(candidate.id) && task.real_owner === 'root' &&
+            (task.type === undefined || task.type === 'script') &&
+            (task.owner === undefined || task.owner === 'root') &&
             (legacy || script === command)) {
           matches.push({ ...task, extra, legacy });
         } else if (nameMatches) {
@@ -116,7 +125,7 @@ const DsmSchedule = (() => {
       Number.isInteger(minute) && minute >= 0 && minute <= 59 &&
       days.length > 0 && days.every((day) => weekdays.includes(day));
     return {
-      enabled: [true, 1, '1', 'true'].includes(task.enable),
+      enabled: flag(task.enable) === true,
       time: supported ? [hour, minute].map((n) => String(n).padStart(2, '0')).join(':') : '02:00',
       days,
       supported,
@@ -143,7 +152,8 @@ const DsmSchedule = (() => {
     const task = await find(job);
     if (task && !formValues(task).supported) throw new Error('Edit this advanced schedule in DSM Task Scheduler.');
     if (task?.legacy) throw new Error('Reopen Schedule to update the existing DSM task first.');
-    const saved = await writeTask(job, task, schedule, settings.enabled, password);
+    await writeTask(job, task, schedule, settings.enabled, password);
+    const saved = await readBack(job, task, settings.enabled);
     const verified = formValues(saved);
     if (!verified.supported || verified.enabled !== settings.enabled ||
         verified.time !== settings.time || [...verified.days].sort((a, b) => a - b).join(',') !== days.join(',')) {
@@ -167,21 +177,70 @@ const DsmSchedule = (() => {
       real_owner: 'root',
       enable: enabled,
       schedule: JSON.stringify(schedule),
-      extra: JSON.stringify({
-        notify_enable: false,
-        notify_mail: '',
-        notify_if_error: false,
-        ...extra,
-        script,
-      }),
+      extra: JSON.stringify({ ...notificationDefaults, ...extra, script }),
       SynoConfirmPWToken: auth.SynoConfirmPWToken,
     });
+  }
+
+  async function readBack(job, task, enabled) {
     const saved = await find(job);
     if (!saved || saved.legacy || (task && String(saved.id) !== String(task.id)) ||
-        formValues(saved).enabled !== enabled) {
+        flag(saved.enable) !== enabled) {
       throw new Error('DSM did not confirm the requested task. Check Task Scheduler.');
     }
     return saved;
+  }
+
+  // Compare all JSON fields, including advanced rules the weekly form cannot
+  // represent. Object key order carries no meaning. Array order normally does.
+  function sameSettings(a, b) {
+    if (a === b) return true;
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' ||
+        Array.isArray(a) !== Array.isArray(b)) return false;
+    const keys = Object.keys(a);
+    return keys.length === Object.keys(b).length &&
+      keys.every(key => Object.hasOwn(b, key) && sameSettings(a[key], b[key]));
+  }
+
+  // Normalize only known DSM encodings for comparison. Send the original
+  // plan back unchanged, including fields added by newer DSM versions.
+  function comparablePlan(plan) {
+    if (!plan || typeof plan !== 'object' || Array.isArray(plan) || !Object.keys(plan).length) {
+      throw new Error('Missing schedule.');
+    }
+    const result = { ...plan };
+    for (const key of ['date_type', 'repeat_date', 'hour', 'minute', 'repeat_hour', 'repeat_min', 'last_work_hour']) {
+      if (typeof plan[key] === 'string' && /^\d+$/.test(plan[key]) && Number.isSafeInteger(Number(plan[key]))) {
+        result[key] = Number(plan[key]);
+      }
+    }
+    if (typeof plan.week_day === 'string' && /^[0-6](,[0-6])*$/.test(plan.week_day)) {
+      result.week_day = plan.week_day.split(',').sort().join(',');
+    }
+    if (typeof plan.monthly_week === 'string' && plan.monthly_week.trim().startsWith('[')) {
+      result.monthly_week = JSON.parse(plan.monthly_week);
+    }
+    return result;
+  }
+
+  function notifications(extra) {
+    const settings = {};
+    for (const [key, value] of Object.entries(extra)) {
+      if (key.startsWith('notify_')) settings[key] = value;
+    }
+    for (const key of ['notify_enable', 'notify_if_error']) {
+      if (!Object.hasOwn(settings, key)) continue;
+      settings[key] = flag(settings[key]);
+      if (settings[key] === null) throw new Error('Unknown notification setting.');
+    }
+    return settings;
+  }
+
+  function verificationError(field) {
+    const error = new Error('Could not verify the updated ' + field +
+      '. Check the task in DSM Task Scheduler before the next backup.');
+    error.reviewSchedule = true;
+    return error;
   }
 
   async function migrate(job, taskId, password) {
@@ -189,11 +248,37 @@ const DsmSchedule = (() => {
     if (!task?.legacy || String(task.id) !== String(taskId)) {
       throw new Error('The previous DSM task has changed. Reopen Schedule and check it again.');
     }
-    // Only the command changes. Preserve disabled tasks, advanced schedules
-    // and notification settings without round-tripping through the weekly form.
-    const plan = parse(task.schedule);
-    if (!plan || typeof plan !== 'object') throw new Error('Could not read the previous DSM schedule.');
-    await writeTask(job, task, plan, formValues(task).enabled, password);
+    const enabled = flag(task.enable);
+    if (enabled === null) throw new Error('Could not read the previous DSM task state. Check DSM Task Scheduler.');
+    let plan, expectedPlan, expectedNotifications;
+    try {
+      plan = parse(task.schedule);
+      expectedPlan = comparablePlan(plan);
+      expectedNotifications = notifications(task.extra);
+    } catch {
+      throw new Error('Could not read the previous DSM schedule or notification settings. Check DSM Task Scheduler.');
+    }
+    await writeTask(job, task, plan, enabled, password);
+    // A successful set may already have changed the task. Never repeat the
+    // write or restore the obsolete command if verification fails.
+    let saved, savedPlan, savedNotifications;
+    try {
+      saved = await readBack(job, task, enabled);
+      savedPlan = comparablePlan(parse(saved.schedule));
+      savedNotifications = notifications(saved.extra);
+    } catch {
+      throw verificationError('task');
+    }
+    if (saved.name !== task.name) throw verificationError('task name');
+    if (!sameSettings(expectedPlan, savedPlan)) throw verificationError('schedule');
+    // DSM may omit defaults on both reads, but a value that was explicitly
+    // present before the migration must still be present afterwards.
+    for (const [key, value] of Object.entries(notificationDefaults)) {
+      if (!Object.hasOwn(expectedNotifications, key) && savedNotifications[key] === value) {
+        delete savedNotifications[key];
+      }
+    }
+    if (!sameSettings(expectedNotifications, savedNotifications)) throw verificationError('notification settings');
   }
 
   async function remove(job) {

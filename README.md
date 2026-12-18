@@ -41,7 +41,11 @@ Open **Help** at the top of the app for offline instructions on setup, rotating 
 
 If a job shows **Update schedule**, its DSM task still calls a script that is no longer included. **Scheduled runs for that job will fail until you update the task.** Manual backups work immediately.
 
-Open DSM over HTTPS, choose **Actions → Schedule**, enter your DSM password and select **Update schedule** once for each affected job. The app keeps the existing schedule, notification settings and enabled or disabled state. Ordinary backup schedules need no changes.
+Open DSM over HTTPS, choose **Actions → Schedule**, enter your DSM password and select **Update schedule** once for each affected job. The app replaces the obsolete command in the existing task. It then reads the task back from DSM and verifies its identity, command, enabled state, complete schedule (including advanced recurrence rules) and notification settings.
+
+If verification fails, the app shows **Review schedule**. DSM may already have applied the change. Check the task in **Control Panel → Task Scheduler** before the next backup. The app does not retry the write or restore the obsolete command.
+
+Ordinary backup schedules need no changes. If you already migrated a task with 1.3.6, check its settings in DSM once. The app has no copy of the original settings to compare retrospectively.
 
 ### Check for updates
 
@@ -177,6 +181,6 @@ python3 build.py
 
 The SPK is written to `dist/`. The tests use simulated DSM services. Test installation, USB access, and email delivery on DSM before deployment.
 
-To publish a build, push a new version tag matching `src/spk/INFO`. Use a suffix such as `-rc.5` for pre-releases (for example `1.3.5-0019-rc.5`). Tags without an `-alpha.N`, `-beta.N` or `-rc.N` suffix publish stable releases. A leading `v` and the DSM build number are optional. Local builds stay in `dist/`.
+To publish a build, push a new version tag matching `src/spk/INFO`. Use `-rc1` or `-rc.1` for a release candidate, as in `1.3.7-rc1`. The workflow also recognizes `-alpha.N` and `-beta.N`. Omit the pre-release suffix for a stable release. A leading `v` and the DSM build number are optional. Local builds stay in `dist/`.
 
 GitHub Actions runs the tests, uploads the SPK directly to the release draft and verifies its SHA-256 checksum before publishing. It downloads the public asset and compares it byte for byte with the build. Only then does it remove older published pre-releases and their tags. Stable releases, drafts and unrelated tags are preserved.

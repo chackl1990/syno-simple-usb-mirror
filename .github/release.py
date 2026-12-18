@@ -24,7 +24,7 @@ def releases():
 
 def is_prerelease(tag, version):
     base, build = version.split("-")
-    match = re.fullmatch(rf"v?{re.escape(base)}(?:-{build})?(-(alpha|beta|rc)\.\d+)?", tag)
+    match = re.fullmatch(rf"v?{re.escape(base)}(?:-{build})?(-(?:alpha\.|beta\.|rc\.?)\d+)?", tag)
     if not match:
         raise ValueError(f"Tag {tag!r} does not match package version {version}")
     return bool(match[1])

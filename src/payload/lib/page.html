@@ -173,7 +173,8 @@ Backups are unencrypted and have no version history.
 <details>
 <summary>Schedule, monitor or cancel a job</summary>
 <p>Use <strong>Actions → Schedule</strong> to select days and a start time in NAS time. Confirm with your DSM password. Connect the matching drive before the scheduled start.</p>
-<p>If you see <strong>Update schedule</strong> after an upgrade, open it over HTTPS and confirm with your DSM password before the next scheduled run. The job keeps its existing schedule and enabled state. Manual runs work immediately.</p>
+<p>If you see <strong>Update schedule</strong> after an upgrade, open it over HTTPS and confirm with your DSM password before the next scheduled run. The app reads the saved task back from DSM and checks its schedule, notifications and enabled state. Manual runs work immediately.</p>
+<p>If verification fails, DSM may already have changed the task. Before the next scheduled backup, check its settings in <strong>DSM Task Scheduler</strong>. The app does not retry the change automatically.</p>
 <p><strong>Running (2/5)</strong> means the second of five shares is being processed. USB read and write rates include other activity on the disk. Jobs sharing a destination run one at a time.</p>
 <p>Open <strong>Actions → Log</strong> to follow the latest entries. Turn off <strong>Auto-scroll</strong> to read earlier lines while the log updates. Turn it back on to jump to the end.</p>
 <p><strong>Actions → Cancel</strong> stops a queued or running job. It cannot undo changes already made. Wait until the job finishes flushing writes, then safely eject the drive in DSM.</p>

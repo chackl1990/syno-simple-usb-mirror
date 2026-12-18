@@ -28,6 +28,14 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.is_prerelease(tag, "1.3.5-0019")
 
+    def test_compact_rc_tags_are_never_stable(self):
+        for tag in ("1.3.7-rc1", "v1.3.7-rc.1", "1.3.7-0025-rc12"):
+            self.assertTrue(release.is_prerelease(tag, "1.3.7-0025"))
+        self.assertFalse(release.is_prerelease("1.3.7", "1.3.7-0025"))
+        for tag in ("1.3.7-rc", "1.3.7-rc..1", "1.3.7-rc1x", "1.3.7-0024-rc1"):
+            with self.assertRaises(ValueError):
+                release.is_prerelease(tag, "1.3.7-0025")
+
     def test_only_older_published_previews_retire(self):
         keep = [CURRENT, dict(OLD, prerelease=False), dict(OLD, draft=True),
                 dict(OLD, published_at=None), dict(OLD, published_at="2026-03-01T00:00:00Z"),

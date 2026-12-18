@@ -13,6 +13,7 @@ const tasks = [other];
 let nextId = 81;
 let showLegacyAction = false;
 let denyConfirmation = false;
+let afterSet;
 const location = {protocol: 'https:', origin: 'https://nas.example.test:5001'};
 const scope = vm.createContext({
   URL, URLSearchParams, TextEncoder,
@@ -56,6 +57,7 @@ const scope = vm.createContext({
         name: p.name, owner: p.owner, real_owner: p.real_owner, enable: p.enable === 'true',
         schedule: JSON.parse(p.schedule), extra: JSON.parse(p.extra),
       });
+      if (existing && afterSet) afterSet(task);
       if (!existing) tasks.push(task);
       data = {id: task.id};
     } else if (p.method === 'delete') {
@@ -121,6 +123,7 @@ async function main() {
     ['check-usb-v2.sh', '0d14618d308e4ad377b702a56516d0fde5e1dec087f6eb010020910d92e90e90'],
     ['check-usb-v3.sh', '059abbb3e7bcf5aa82d2fbd5bcd3b52a1964ecff57de5c3e6f54b325ce797147'],
   ];
+  let legacyTask;
   for (const [file, hash] of previous) {
     const command = [
       'export PATH=/usr/bin:/bin:/usr/sbin:/sbin',
@@ -138,6 +141,7 @@ async function main() {
       enable: file === 'check-usb.sh' ? '1' : enabled,
       schedule: customPlan, extra: {script:command, notify_enable:true, notify_mail:'local@example.test'},
     };
+    legacyTask = structuredClone(old);
     tasks.push(old);
     assert.equal((await api.find(job)).legacy,true);
     await assert.rejects(api.migrate(job,old.id,''), /password/);
@@ -163,9 +167,82 @@ async function main() {
     await api.remove(job);
     assert.deepEqual(tasks, [other]);
   }
+  console.log('OK: RC3–RC8 tasks upgrade in place, preserving advanced schedules and disabled states.');
+
+  // Simulate DSM acknowledging set but returning different data on get.
+  legacyTask.enable = false;
+  Object.assign(legacyTask.schedule, {
+    repeat_date: 1002, week_day: '1,5', repeat_min: 15,
+    exceptions: [{month: 8, days: [1, 3]}],
+  });
+  legacyTask.extra.notify_if_error = false;
+  legacyTask.extra.notify_options = {channels: ['email']};
+  const changes = [
+    ['hour', t => t.schedule.hour++],
+    ['minute', t => t.schedule.minute++],
+    ['weekday', t => { t.schedule.week_day = '1,6'; }],
+    ['repeat mode', t => { t.schedule.repeat_date = 1001; }],
+    ['interval', t => t.schedule.repeat_hour++],
+    ['minutes', t => t.schedule.repeat_min++],
+    ['end time', t => { delete t.schedule.last_work_hour; }],
+    ['monthly week', t => { t.schedule.monthly_week = '[3]'; }],
+    ['nested setting', t => { t.schedule.exceptions[0].days[1] = 4; }],
+    ['new setting', t => { t.schedule.end_date = '2030-01-01'; }],
+    ['missing schedule', t => { delete t.schedule; }],
+    ['malformed schedule', t => { t.schedule = '{'; }],
+    ['email', t => { t.extra.notify_mail = 'other@example.test'; }],
+    ['notifications', t => { t.extra.notify_enable = false; }],
+    ['errors only', t => { t.extra.notify_if_error = true; }],
+    ['error notifications', t => { delete t.extra.notify_if_error; }],
+    ['other notification options', t => { t.extra.notify_options.channels = []; }],
+    ['disabled flag missing', t => { delete t.enable; }],
+    ['disabled flag changed', t => { t.enable = true; }],
+    ['command', t => { t.extra.script = 'echo changed'; }],
+    ['task ID', t => { t.id++; }],
+    ['task name', t => { t.name = 'Another backup'; }],
+    ['task owner', t => { t.owner = 'another user'; }],
+    ['real owner', t => { t.real_owner = 'another user'; }],
+    ['task type', t => { t.type = 'another type'; }],
+  ];
+  for (const [name, change] of changes) {
+    const item = structuredClone(legacyTask);
+    tasks.push(item);
+    afterSet = change;
+    const start = calls.length;
+    await assert.rejects(api.migrate(job, item.id, 'secret-value'), error =>
+      error.reviewSchedule === true && /DSM Task Scheduler/.test(error.message) &&
+      !/secret-value|@example/.test(error.message), name);
+    assert.deepEqual(calls.slice(start).filter(p => !['list','get'].includes(p.method)).map(p => p.method),
+      ['auth', 'set'], name);
+    tasks.pop();
+  }
+  afterSet = undefined;
+
+  // Do not write anything if the old task cannot be read reliably.
+  for (const invalid of [{schedule: null}, {schedule: '{}'}, {schedule: []}, {schedule: '{'},
+                         {enable: undefined}, {enable: 'unknown'},
+                         {extra: {...legacyTask.extra, notify_enable: 'unknown'}}]) {
+    tasks.push({...structuredClone(legacyTask), ...invalid});
+    const start = calls.length;
+    await assert.rejects(api.migrate(job, legacyTask.id, 'secret-value'), /previous DSM/);
+    assert.ok(calls.slice(start).every(p => ['list','get'].includes(p.method)));
+    tasks.pop();
+  }
+
+  // DSM can encode records as strings and reorder object keys and weekdays.
+  tasks.push({...legacyTask, schedule: JSON.stringify(legacyTask.schedule)});
+  afterSet = t => {
+    t.enable = '0';
+    t.schedule = JSON.stringify({...t.schedule, hour: '03', week_day: '5,1', monthly_week: [2],
+      exceptions: [{days: [1, 3], month: 8}]});
+    t.extra = JSON.stringify({...t.extra, notify_enable: '1', notify_if_error: 0});
+  };
+  await api.migrate(job, legacyTask.id, 'secret-value');
+  tasks.pop();
+  assert.deepEqual(tasks, [other]);
   assert.equal(calls.filter(p=>p.method==='create').length,1);
   assert.equal(calls.filter(p=>p.method==='run').length,0);
-  console.log('OK: RC3–RC8 tasks upgrade in place, preserving advanced schedules and disabled states.');
+  console.log('OK: migration checks full schedules, notifications and identity on readback.');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

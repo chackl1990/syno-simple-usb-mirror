@@ -264,8 +264,8 @@ async function reviewSchedule(job) {
   await refresh();
 }
 
-function clearScheduleNotice(job) {
-  scheduleNotices.set(job.id, '');
+function setScheduleNotice(job, notice) {
+  scheduleNotices.set(job.id, notice);
   signature = '';
   void refresh();
 }
@@ -422,7 +422,7 @@ function scheduleInputs(task) {
   $('schedule-remove').disabled = !secure;
   $('schedule-message').textContent = !secure
     ? 'Open DSM over HTTPS to edit schedules.'
-    : updating ? 'This task points to a removed script. Confirm once to update the command. The schedule and notification settings will stay unchanged. The task will remain ' + (values.enabled ? 'enabled.' : 'disabled.')
+    : updating ? 'This task points to a removed script. Confirm once to update the command. The app will verify the schedule, notifications and current state after saving. The task is ' + (values.enabled ? 'enabled.' : 'disabled.')
     : !values.supported ? 'Edit this advanced schedule in DSM Task Scheduler.' : '';
 }
 
@@ -446,6 +446,7 @@ $('schedule-form').onsubmit = async (event) => {
   if (scheduleBusy || !scheduleJob || $('schedule-save').disabled) return;
   scheduleBusy = true;
   $('schedule-save').disabled = true;
+  feedback('');
   $('schedule-message').textContent = 'Saving the schedule in DSM…';
   const password = $('schedule-password').value;
   $('schedule-password').value = '';
@@ -460,13 +461,19 @@ $('schedule-form').onsubmit = async (event) => {
         days,
       }, password);
     }
-    clearScheduleNotice(scheduleJob);
+    setScheduleNotice(scheduleJob, '');
     $('schedule').close();
     feedback('Schedule saved in DSM Task Scheduler.');
   } catch (error) {
     $('schedule-message').textContent = error.message;
+    if (error.reviewSchedule) {
+      // DSM accepted the write. Reopen to read the current task before making further changes.
+      $('schedule-password').disabled = $('schedule-remove').disabled = true;
+      setScheduleNotice(scheduleJob, 'Review schedule');
+      feedback(error.message, true);
+    }
   } finally {
-    $('schedule-save').disabled = false;
+    $('schedule-save').disabled = $('schedule-password').disabled;
     scheduleBusy = false;
   }
 };
@@ -476,7 +483,7 @@ $('schedule-remove').onclick = async () => {
   scheduleBusy = true;
   try {
     await DsmSchedule.remove(scheduleJob);
-    clearScheduleNotice(scheduleJob);
+    setScheduleNotice(scheduleJob, '');
     $('schedule').close();
     feedback('Schedule removed from DSM Task Scheduler.');
   } catch (error) {

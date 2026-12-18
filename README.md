@@ -2,6 +2,21 @@
 
 Mirror Synology shared folders to USB drives identified by a per-job key file. Schedule backups, view live logs, and cancel jobs from the DSM desktop.
 
+> [!WARNING]
+> **Backups are unencrypted and have no version history.** Anyone with read access to the USB drive can open the mirrored files without the key file. Each sync can overwrite changed files and remove files deleted from the source. The app keeps no earlier versions to restore.
+
+The **key file** is an empty marker that only identifies the USB destination for a backup job. Its name contains the job's `FILEKEY`. It contains no encryption key and provides no access protection.
+
+## Rotate USB drives for offline backups
+
+You can use the **same key file on several drives** for one job. Keep one drive online for the next backup and store the others offline.
+
+1. Connect drive A. In **Actions → Key file**, select it and click **Create**. Run the backup and check that it completed successfully.
+2. Safely eject drive A in DSM, disconnect it and store it offline. Connect drive B and repeat **Actions → Key file** for the same job. Leave the job's `FILEKEY` unchanged.
+3. For each later backup, connect the drive you want to update. The job recognizes either drive by the same marker. Each drive keeps its own mirror and last completion time.
+
+**Connect only one matching drive at a time.** If the job finds the same key file on multiple drives, it stops before copying or deleting files. An offline drive retains its previous contents until you reconnect it and sync again.
+
 ## Install and use
 
 Requires Synology DSM 7.4 or later and a DSM administrator account. The SPK is architecture-independent.
@@ -14,7 +29,7 @@ Requires Synology DSM 7.4 or later and a DSM administrator account. The SPK is a
 
 4. **Grant share permissions.** Open **SynoSimpleUSBMirror** from the DSM main menu. Expand **NAS shared folders and grant share permissions** and click **Grant share permissions**. Enter your DSM password, click **Confirm and run**, and wait for confirmation. DSM runs the app under a restricted package account, so an administrator must grant it read access to NAS shared folders and read/write access to mounted USB drives.
 
-5. **Create a backup job.** Click **Create backup**, enter a name, and select the source shares. The app generates a key for the job. You can edit it using exactly 32 characters from `a-z` and `0-9`. Click **Save**.
+5. **Create a backup job.** Click **Create backup**, enter a name, and select the source shares. The app generates a drive identifier (`FILEKEY`) for the job. You can edit it using exactly 32 characters from `a-z` and `0-9`. Click **Save**.
 
 6. **Create the key file.** On the saved job, open **Actions → Key file**, select the destination USB drive, and click **Create**. The app writes `.drvky-mirror-<FILEKEY>` to the root of the drive so it can identify the destination for that job.
 

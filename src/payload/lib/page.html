@@ -7,6 +7,7 @@
 <link rel="icon" href="images/icon_32.png">
 <script src="assets/schedule.js?v=@PACKAGE_VERSION@" defer></script>
 <script src="assets/rights.js?v=@PACKAGE_VERSION@" defer></script>
+<script src="assets/updates.js?v=@PACKAGE_VERSION@" defer></script>
 <script src="assets/usbmirror.js?v=@PACKAGE_VERSION@" defer></script>
 <style>
 *{box-sizing:border-box}
@@ -18,10 +19,10 @@ h1,h2,p{margin:0}
 h1{font-size:20px}h2{font-size:16px}
 small,.hint{color:#5d6879}
 button,input,textarea,select{font:inherit}
-button{color:#26354d;background:#f2f5fa;border:1px solid #d5deeb;border-radius:4px;padding:6px 12px;cursor:pointer}
-button.primary{color:white;background:#1675c5;border-color:#1675c5}
+button,.dialog-actions a{color:#26354d;background:#f2f5fa;border:1px solid #d5deeb;border-radius:4px;padding:6px 12px;cursor:pointer;text-decoration:none}
+button.primary,.dialog-actions a.primary{color:white;background:#1675c5;border-color:#1675c5}
 button:disabled{opacity:.55;cursor:default}
-button:hover:enabled{filter:brightness(.94)}
+button:hover:enabled,.dialog-actions a:hover{filter:brightness(.94)}
 :focus-visible{outline:2px solid #1675c5;outline-offset:2px}
 .table{overflow:auto;margin-top:12px}
 table{width:100%;border-collapse:collapse;text-align:left}
@@ -37,7 +38,7 @@ th:last-child,td.actions{text-align:right;width:1%}
 .actions-menu button{display:block;width:100%;background:transparent;border:0;text-align:left;padding:7px 10px}
 .actions-menu button:hover:enabled,.actions-menu button:focus-visible{background:#edf4fb}
 @media(max-width:720px){th,td{padding:8px 7px}.timestamp{white-space:normal}}
-[data-state=running]{color:#1663a5}[data-state=error],[data-state=interrupted],#feedback[data-error=true]{color:#a52527}
+[data-state=running]{color:#1663a5;white-space:nowrap}[data-state=error],[data-state=interrupted],#feedback[data-error=true]{color:#a52527}
 [data-state=success]{color:#13734c}
 #feedback{min-height:20px;margin-top:8px}
 #counts{font-weight:600}
@@ -50,7 +51,7 @@ th:last-child,td.actions{text-align:right;width:1%}
 pre{margin:8px 0 0;background:#f5f7fb;padding:12px;border:1px solid #dce5f0;min-height:120px;max-height:46vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
 dialog{color:inherit;border:1px solid #b9c9de;border-radius:6px;padding:18px;width:min(540px,95vw);max-height:90vh;overflow:auto}
 dialog::backdrop{background:#1b2c4962}
-dialog form{display:grid;gap:9px}
+dialog form,#update-dialog[open]{display:grid;gap:9px}
 dialog label{font-weight:550}
 dialog input:not([type=checkbox]),dialog select,dialog textarea{width:100%;border:1px solid #aebdd0;border-radius:4px;padding:6px}
 dialog textarea{resize:vertical}
@@ -83,6 +84,16 @@ fieldset label{display:block;font-weight:400;padding:3px}
 </details>
 <section id="logpanel" hidden><div id="logbar"><h2 id="logtitle">Log</h2><button id="closelog">Close</button></div><pre id="log" tabindex="0"></pre></section>
 </main>
+<dialog id="update-dialog" aria-labelledby="update-title" aria-describedby="update-message">
+<h2 id="update-title">SynoSimpleUSBMirror update available</h2>
+<p id="update-message">Version <strong id="available-version"></strong> is available. You have <span id="installed-version">@PACKAGE_VERSION@</span> installed.</p>
+<p class="hint">After downloading, open Package Center → Manual Install in DSM.</p>
+<div class="dialog-actions">
+<button type="button" data-close="update-dialog" autofocus>Later</button>
+<a id="update-release" target="_blank" rel="noopener noreferrer" data-close="update-dialog">Open Github Release Page</a>
+<a id="update-download" class="primary" target="_blank" rel="noopener noreferrer" download data-close="update-dialog">Download from Github</a>
+</div>
+</dialog>
 <dialog id="editor">
 <form id="settings">
 <h2 id="edit-title">Create backup</h2>

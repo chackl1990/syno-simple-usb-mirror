@@ -151,7 +151,7 @@ function render(jobs) {
     name.textContent = job.name;
     state.textContent = labels[job.status] || job.status;
     if (job.status === 'running' && job.currentSource && job.totalSources) {
-      state.textContent += ` (${job.currentSource} / ${job.totalSources})`;
+      state.textContent += ` (${job.currentSource}/${job.totalSources})`;
     }
     state.dataset.state = job.status;
     drive.className = 'drive-status';
@@ -181,6 +181,19 @@ function render(jobs) {
     if (openActionMenu.trigger.isConnected) positionActions();
     else closeActions();
   }
+}
+
+async function checkForUpdates() {
+  const update = await findUpdate($('installed-version').textContent);
+  if (!update) return;
+  $('available-version').textContent = update.version;
+  $('update-release').href = update.page;
+  $('update-download').href = update.download;
+  // Don't interrupt an editor or password prompt opened while GitHub responded.
+  const active = document.querySelector('dialog[open]');
+  const show = () => $('update-dialog').showModal();
+  if (active) active.addEventListener('close', show, { once: true });
+  else show();
 }
 
 async function refresh() {
@@ -541,6 +554,7 @@ document.addEventListener('scroll', (event) => {
 }, true);
 window.addEventListener('resize', () => closeActions());
 void refresh();
+void checkForUpdates();
 updateRightsButton();
 setInterval(() => {
   const frame = window.frameElement;

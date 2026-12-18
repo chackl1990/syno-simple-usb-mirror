@@ -20,13 +20,17 @@ Requires Synology DSM 7.4 or later and a DSM administrator account. The SPK is a
 
 7. **Run or schedule the backup.** Once the app recognizes the drive, choose **Actions → Run** to start a backup. To set up a weekly task in DSM Task Scheduler, choose **Actions → Schedule**. Schedule changes require HTTPS and DSM password confirmation.
 
+### Check for updates
+
+When you open the app, your browser checks GitHub once for the latest stable release. The check omits DSM credentials and skips pre-releases. If a newer SPK is available, choose **Later** to dismiss the message until the next launch, **Open Github Release Page** to read the release notes, or **Download from Github** to save the SPK. Install it through **Package Center → Manual Install**. Backups work even when GitHub is unreachable.
+
 ### Monitor backups
 
 Use **Actions → Log** to follow progress or **Actions → Cancel** to stop a queued or running job. The table refreshes every five seconds while the app window is visible.
 
 | Column | What it shows |
 | --- | --- |
-| **Status** | The job state, such as **Queued**, **Running**, or **Succeeded**. |
+| **Status** | The job state. **Running (2/5)** means the job is processing the second of five selected shares. |
 | **USB drive** | **Drive not found**, **Not yet completed**, or **Last completed** with the date and time recorded on the drive. |
 | **Last started** | When the NAS accepted the latest run, even if it then had to wait for the USB drive. |
 | **Last successful completion** | When the latest successful run finished. |
@@ -60,6 +64,7 @@ Run these commands from the project root on Linux with Python 3 and Node.js.
 python3 src/test.py
 node src/test-schedule.cjs
 node src/test-rights.cjs
+node src/test-updates.cjs
 python3 build.py
 ```
 

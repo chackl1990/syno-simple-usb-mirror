@@ -6,15 +6,38 @@ Mirror Synology shared folders to USB drives identified by a per-job key file. S
 
 Requires Synology DSM 7.4 or later and a DSM administrator account. The SPK is architecture-independent.
 
-1. Download the `.spk` from [Releases](../../releases) and install it with **Package Center → Manual Install**.
-2. Open **SynoSimpleUSBMirror** from the DSM main menu. Connect the USB drive and expand **NAS shared folders and grant share permissions**. Use **Grant share permissions** to give the package account read access to NAS shares and read/write access to mounted USB shares.
-3. Create a backup job, select the source shares, and save it. Each job gets an editable 32-character key. Choose **Actions → Key file** on the saved job to link the USB drive.
-4. Open **Actions** to **Run** the job or set a weekly **Schedule** in DSM Task Scheduler. Changing schedules and running the permissions tool from the app require HTTPS and DSM password confirmation.
-5. Check the run state in **Status**. Use **Actions → Log** for progress or **Actions → Cancel** to stop a queued or running job.
+## Install and run your first backup
 
-The job table refreshes every five seconds while the app window is visible. **USB drive** reports whether the drive is connected and when a backup was last completed on it. **Last started** records when a run is accepted, including time spent waiting for the drive. **Last successful completion** records the latest successful run. Both times are stored on the NAS.
+1. **Connect to DSM over HTTPS.** Open `https://<NAS-IP>:5001` and sign in with a DSM administrator account. Port `5001` is the default HTTPS port.
 
-Each selected share is mirrored into a same-name folder at the USB root. Files removed from a source are also removed from its mirror folder after a successful copy pass. Keep unrelated files outside the mirror folders. The app flushes pending writes before reporting success.
+2. **Install the SPK.** Download the `.spk` from [Releases](../../releases). In DSM, open **Package Center → Manual Install**, click **Browse**, and select the downloaded file. Review the package information and click **Apply**.
+
+3. **Connect the USB drive.** If you want to format it first, choose a file system your NAS can write to. **exFAT** has been tested with SynoSimpleUSBMirror. Formatting erases existing data on the drive.
+
+4. **Grant share permissions.** Open **SynoSimpleUSBMirror** from the DSM main menu. Expand **NAS shared folders and grant share permissions** and click **Grant share permissions**. Enter your DSM password, click **Confirm and run**, and wait for confirmation. DSM runs the app under a restricted package account, so an administrator must grant it read access to NAS shared folders and read/write access to mounted USB drives.
+
+5. **Create a backup job.** Click **Create backup**, enter a name, and select the source shares. The app generates a key for the job. You can edit it using exactly 32 characters from `a-z` and `0-9`. Click **Save**.
+
+6. **Create the key file.** On the saved job, open **Actions → Key file**, select the destination USB drive, and click **Create**. The app writes `.drvky-mirror-<FILEKEY>` to the root of the drive so it can identify the destination for that job.
+
+7. **Run or schedule the backup.** Once the app recognizes the drive, choose **Actions → Run** to start a backup. To set up a weekly task in DSM Task Scheduler, choose **Actions → Schedule**. Schedule changes require HTTPS and DSM password confirmation.
+
+### Monitor backups
+
+Use **Actions → Log** to follow progress or **Actions → Cancel** to stop a queued or running job. The table refreshes every five seconds while the app window is visible.
+
+| Column | What it shows |
+| --- | --- |
+| **Status** | The job state, such as **Queued**, **Running**, or **Succeeded**. |
+| **USB drive** | **Drive not found**, **Not yet completed**, or **Last completed** with the date and time recorded on the drive. |
+| **Last started** | When the NAS accepted the latest run, even if it then had to wait for the USB drive. |
+| **Last successful completion** | When the latest successful run finished. |
+
+The NAS stores both job timestamps.
+
+### How mirroring works
+
+Each selected share is mirrored into a folder with the same name at the root of the USB drive. After a successful copy pass, the app removes files from the mirror folder if they no longer exist in the source. Keep unrelated files outside the mirror folders. The app flushes pending writes before reporting success.
 
 | USB path | Purpose |
 | --- | --- |

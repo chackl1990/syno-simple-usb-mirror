@@ -17,24 +17,77 @@ with tempfile.TemporaryDirectory(dir=build) as temp:
     exe('id','echo administrators')
     exe('notify','printf "%s\\n" "$*" >> "$TEST_ROOT/notify"')
     exe('system-log','printf "%s\\n" "$*" >> "$TEST_ROOT/system-log"')
-    exe('sync', 'echo flush >> "$TEST_ROOT/flush"; [[ "$TEST_CASE" != flush-error ]]')
+    exe('sync','''
+if [[ "$1" == --help ]]; then echo 'sync -f'; exit 0; fi
+if [[ "$1" == -f ]]; then
+    echo "$*" >> "$TEST_ROOT/syncfs"
+    [[ "$TEST_CASE" != syncfs-error ]]
+else
+    echo flush >> "$TEST_ROOT/flush"
+    [[ "$TEST_CASE" != flush-error ]]
+fi
+''')
     exe('rsync','''
 printf '%s\\t%s\\t%s\\n' "$TEST_CASE" "$PWD" "$*" >> "$TEST_ROOT/calls"
 if [[ " $* " == *' --delete-after '* ]]; then
     rm -f obsolete.txt
 else
+    if [[ " $* " == *' --delete-before '* ]]; then rm -f obsolete.txt; fi
     if [[ "$TEST_CASE" == slow ]]; then touch "$TEST_ROOT/rsync-started"; sleep 2; fi
     if [[ "$TEST_CASE" == fail ]]; then exit 23; fi
     if [[ "$TEST_CASE" == disconnect ]]; then rm -- ../.drvky-mirror-*; fi
     printf '%s\\n' copied > copied.txt
 fi
 ''')
-    for f in [*(pkg/'target/bin').iterdir(),*(pkg/'scripts').iterdir(),*(pkg/'target/ui').glob('*.cgi'),pkg/'target/lib/common.sh']:
+    # Model a USB partition and privileged DSM operations entirely inside the fixture.
+    node=root/'dev/test'
+    node.parent.mkdir()
+    node.touch()
+    disk=root/'usb1/port/block/disk'
+    partition=disk/'test'
+    partition.mkdir(parents=True)
+    (partition/'partition').write_text('1\n')
+    (partition/'stat').write_text('0 0 1 0 0 0 2 0\n')
+    (disk/'stat').write_text('0 0 1000 0 0 0 2000 0\n')
+    (root/'devices').mkdir()
+    (root/'devices/8:1').symlink_to(partition)
+    exe('stat','if [[ "$2" == "%t:%T" ]]; then echo 8:1; else exec /usr/bin/stat "$@"; fi')
+    exe('su','exec /bin/bash -c "$4"')
+    exe('umount','''
+echo "umount $*" >> "$TEST_ROOT/checks"
+[[ "$TEST_CASE" != busy ]] || exit 1
+cp "$TEST_ROOT/mountinfo" "$TEST_ROOT/previous"
+echo '1 1 0:1 / / rw - tmpfs tmpfs rw' > "$TEST_ROOT/mountinfo"
+''')
+    exe('mount','''
+echo "mount $*" >> "$TEST_ROOT/checks"
+[[ "$TEST_CASE" != mount-error ]] || exit 1
+cp "$TEST_ROOT/previous" "$TEST_ROOT/mountinfo"
+''')
+    for tool in ('e2fsck','fsck.exfat','fsck.fat'):
+        exe(tool,'''
+[[ "${!#}" == "$TEST_ROOT/dev/test" ]] && ! grep -q ' 8:1 ' "$TEST_ROOT/mountinfo" || exit 8
+echo "${0##*/} $*" >> "$TEST_ROOT/checks"
+if [[ "$TEST_CASE" == check-error ]]; then exit 4; fi
+if [[ "$TEST_CASE" == corrected && "$1" != -n ]]; then exit 1; fi
+if [[ "$TEST_CASE" == slow-check ]]; then sleep 1; fi
+exit 0
+''')
+    for f in [*(pkg/'target/bin').iterdir(),*(pkg/'scripts').iterdir(),*(pkg/'target/ui').glob('*.cgi'),*(pkg/'target/lib').glob('*.sh')]:
+        f.chmod(0o755)
         s=f.read_text()
         for a,b in {
             '/var/packages/synosimpleusbmirror':str(pkg),
             '/usr/syno/synoman/webman/modules/authenticate.cgi':str(mock/'authenticate'),
             '/proc/self/mountinfo':str(root/'mountinfo'),
+            '/proc/self/mounts':str(root/'mounts'),
+            '/proc/[0-9]*/ns/mnt':str(root/'proc/[0-9]*/ns/mnt'),
+            '/sys/dev/block/':str(root/'devices')+'/',
+            '/sys/class/block/':str(disk)+'/',
+            '^/dev/':f'^{root}/dev/',
+            '-b "$node"':'-f "$node"',
+            '$EUID == 0':'$EUID == '+str(os.geteuid()),
+            'PATH=/usr/sbin:':f'PATH={mock}:/usr/sbin:',
             '/usr/bin/id ':str(mock/'id')+' ',
             '/usr/syno/bin/synodsmnotify':str(mock/'notify'),
             '/usr/syno/bin/synologset1':str(mock/'system-log'),
@@ -50,8 +103,9 @@ fi
     usb=root/'volumeUSB1/usbshare'
     usb.mkdir(parents=True)
     mounts=root/'mountinfo'
-    entry=f'35 23 8:1 / {usb} rw - ext4 /dev/test rw\n'
+    entry=f'35 23 8:1 / {usb} rw - ext4 {node} rw\n'
     mounts.write_text(entry)
+    (root/'mounts').write_text(f'{node} {usb} ext4 rw,nosuid,nodev 0 0\n')
     state=pkg/'var/mirror'
     env=os.environ|{'TEST_ROOT':str(root)}
     life=pkg/'scripts/start-stop-status'
@@ -115,6 +169,12 @@ fi
     mark(id2)
     assert (usb/f'.drvky-mirror-{k1}').read_bytes()==b''
     assert drive_state(id1) == (True, '')
+    io=jobs()[id1]['usbIO']
+    assert (io['read'],io['written'],io['mount']) == (1000,2000,'35:8:1') and io['time']>0
+    mounts.write_text(entry.replace('8:1','0:44'))
+    assert jobs()[id1]['usbIO']['read']==1000
+    mounts.write_text('')
+    assert 'usbIO' not in jobs()[id1]
     mounts.write_text(entry.replace(str(usb), str(usb)+'2'))
     assert json.loads(call('choices'))['drives']==[]
     call('marker',arg=id1,method='POST',body=str(usb),code=400)
@@ -158,6 +218,7 @@ fi
     finish1.write_text('prior result\n')
     assert drive_state(id1) == (True, '')
     assert (root/'flush').read_text().splitlines()==['flush','flush','flush','flush']
+    assert (root/'syncfs').read_text().splitlines()==['-f .']*4
     assert (usb/'Pictures/copied.txt').exists()
     assert not (usb/'Updated test job').exists()
     logs=[log for key in (k1,k2) for log in (usb/f'.mirror-log-{key}').glob('*.log')]
@@ -251,6 +312,101 @@ fi
     wait(id2,'success')
     assert 'currentSource' not in jobs()[id2]
     print('OK: running status tracks both configured shares and clears after completion',flush=True)
+    assert call('edit',arg=id2).splitlines()[2]=='options=0,0'
+    # Existing jobs without an options line continue to use safe defaults.
+    (state/'jobs'/id2/'config').write_text(f'Legacy\n{k2}\n{src}\n')
+    assert call('edit',arg=id2).splitlines()[2:] == ['options=0,0',str(src)]
+    call('save',arg=id2,method='POST',body=f'Test\n{k2}\noptions=2,1\n{src}',code=400)
+    first=f'Two shares\n{k2}\noptions=1,0\n{src}\n{second}'
+    call('save',arg=id2,method='POST',body=first)
+    assert call('edit',arg=id2).strip()==first
+    before=(root/'calls').read_text().splitlines()
+    obsolete.touch()
+    (usb/'Documents/obsolete.txt').touch()
+    start(id2,'fail')
+    wait(id2,'error')
+    after=(root/'calls').read_text().splitlines()[len(before):]
+    assert len(after)==2 and all(' --delete-before ' in row for row in after)
+    assert not obsolete.exists() and not (usb/'Documents/obsolete.txt').exists()
+    start(id2,'syncfs-error')
+    wait(id2,'error')
+    assert 'Could not flush pending writes' in call('log',arg=id2)
+    print('OK: USB counters, legacy defaults, delete-before per share and forced sync',flush=True)
+
+    checkjob=f'Check\n{k2}\noptions=0,1\n{src}'
+    assert call('prepare',method='POST',arg=id2,body=checkjob).strip()==id2
+    assert call('edit',arg=id2).strip()==first
+    call('save',method='POST',arg=id2,body=checkjob)
+    assert jobs()[id2]['checkUsb'] and call('edit',arg=id2).strip()==checkjob
+    call('start',method='POST',arg=id2,code=409)
+    checked=pkg/'target/lib/check-usb.sh'
+    checks=root/'checks'
+    def check_run(fs='ext4',case='',code=0):
+        mounts.write_text(entry.replace('ext4',fs))
+        (root/'mounts').write_text(f'{node} {usb} {fs} rw,nosuid,nodev 0 0\n')
+        checks.write_text('')
+        script(checked,id2,k2,TEST_CASE=case,code=code)
+        assert jobs()[id2]['status']==('success' if code==0 else 'error'),call('log',arg=id2)
+        return checks.read_text().splitlines()
+    for fs,command in [('ext4','e2fsck -f -p'),('exfat','fsck.exfat -a'),('vfat','fsck.fat -a')]:
+        ops=check_run(fs,'corrected')
+        assert ops[:2]==[f'umount {usb}',f'{command} {node}'],ops
+        assert ops[-1]==f'mount -t {fs} -o rw,nosuid,nodev {node} {usb}',ops
+        assert 'USB '+fs+' check completed' in call('log',arg=id2)
+    finish2.write_text('prior result\n')
+    previous_success=history(id2)[1]
+    assert check_run('ntfs',code=1)==[]
+    assert 'No safe automatic repair' in call('log',arg=id2)
+    assert check_run(case='fail',code=1)==[]
+    assert check_run(case='flush-error',code=1)==[]
+    assert check_run(case='busy',code=1)==[f'umount {usb}']
+    assert 'busy' in call('log',arg=id2)
+    assert ',ro ' in check_run(case='check-error',code=1)[-1]
+    check_run(case='mount-error',code=1)
+    assert 'Could not safely remount' in call('log',arg=id2)
+    mounts.write_text(entry)
+    assert history(id2)[1]==previous_success and finish2.read_text()=='prior result\n'
+    checks.write_text('')
+    mounts.write_text(entry+entry.replace('35 23','36 23').replace(str(usb),str(root/'bind')))
+    script(checked,id2,k2,code=1)
+    assert checks.read_text()=='' and 'additional mounts' in call('log',arg=id2)
+    mounts.write_text(entry)
+    ns=root/'proc/123/ns'
+    ns.mkdir(parents=True)
+    (ns/'mnt').symlink_to(mounts)
+    (ns.parent/'mountinfo').write_text(entry)
+    script(checked,id2,k2,code=1)
+    assert checks.read_text()=='' and 'another active mount' in call('log',arg=id2)
+    (ns.parent/'mountinfo').write_text('2 1 0:2 / / rw - tmpfs tmpfs rw\n')
+    script(checked,id2,k1,code=1)
+    assert checks.read_text()=='' and 'authorization does not match' in call('log',arg=id2)
+    run=subprocess.Popen([checked,id2,k2],env=env|{'TEST_CASE':'slow-check'})
+    try:
+        wait(id2,'checking')
+        call('stop',method='POST',arg=id2,code=409)
+        assert run.wait(timeout=10)==0,call('log',arg=id2)
+    finally:
+        if run.poll() is None: run.terminate(); run.wait(timeout=10)
+    (root/'rsync-started').unlink(missing_ok=True)
+    run=subprocess.Popen([checked,id2,k2],env=env|{'TEST_CASE':'slow'})
+    try:
+        for _ in range(150):
+            if (root/'rsync-started').exists():break
+            time.sleep(.02)
+        assert (root/'rsync-started').exists()
+        start(id1)
+        wait(id1,'waiting')
+        worker=state/'jobs'/id1/'worker'
+        for _ in range(100):
+            if worker.exists():break
+            time.sleep(.02)
+        pid=worker.read_text().split()[0]
+        assert Path(f'/proc/{pid}/cwd').resolve()!=usb
+        assert run.wait(timeout=10)==0,call('log',arg=id2)
+        wait(id1,'success')
+    finally:
+        if run.poll() is None: run.terminate(); run.wait(timeout=10)
+    print('OK: offline repair, unsupported formats, busy drive, failure and remount handling',flush=True)
     call('delete',method='POST',arg=id2)
     assert id2 not in jobs()
     assert (usb/'Pictures/copied.txt').exists()

@@ -47,14 +47,21 @@ for source in "$@"; do
         cd -- "$destination" || exit 1
         [[ "$DRIVE/$folder" -ef . && ! -L "$DRIVE/$folder" ]] || exit 1
         source_id=$(stat -Lc '%d:%i' "$source") || exit 1
-        echo 'Copying'
-        rsync "${RSYNC_OPTIONS[@]}" -- "$source/" ./ || exit 1
+        if [[ "$MIRROR_DELETE_FIRST" == 1 ]]; then
+            echo 'Removing files absent from the source before copying this share'
+            rsync "${RSYNC_OPTIONS[@]}" --delete-before -- "$source/" ./ || exit 1
+        else
+            echo 'Copying'
+            rsync "${RSYNC_OPTIONS[@]}" -- "$source/" ./ || exit 1
+        fi
         marker="$DRIVE/.drvky-mirror-$KEY"
         usb_valid "$DRIVE" && [[ "$DRIVE" -ef .. && "$DRIVE/$folder" -ef . &&
             ! -L "$DRIVE/$folder" && -f "$marker" && ! -L "$marker" ]] &&
             source_valid "$source" && [[ "$(stat -Lc '%d:%i' "$source")" == "$source_id" ]] || exit 1
-        echo 'Removing files absent from the source'
-        rsync "${RSYNC_OPTIONS[@]}" --delete-after -- "$source/" ./
+        if [[ "$MIRROR_DELETE_FIRST" != 1 ]]; then
+            echo 'Removing files absent from the source'
+            rsync "${RSYNC_OPTIONS[@]}" --delete-after -- "$source/" ./
+        fi
     ); then
         echo 'Mirror pass failed.'
         (( errors += 1 ))

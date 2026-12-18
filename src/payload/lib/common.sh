@@ -86,6 +86,9 @@ usb_valid() {
     # Field 5 is the mount point. DSM USB paths here have no escaped characters.
     while IFS=' ' read -r mount_id parent_id device mount_root mount_path remainder; do
         if [[ "$mount_path" == "$1" ]]; then
+            USB_MOUNT_ID=$mount_id
+            USB_DEVICE=$device
+            read -r _ USB_SOURCE _ <<< "${remainder#* - }"
             return 0
         fi
     done < /proc/self/mountinfo
@@ -101,15 +104,19 @@ find_drive() {
         [[ -f "$marker" && ! -L "$marker" ]] || continue
         [[ -z "$DRIVE" ]] || { printf '%s\n' 'Multiple USB drives have this key file.' >&2; return 1; }
         DRIVE="$share"
+        DRIVE_MOUNT_ID=$USB_MOUNT_ID
+        DRIVE_DEVICE=$USB_DEVICE
+        DRIVE_SOURCE=$USB_SOURCE
     done
     [[ -n "$DRIVE" ]] || { printf '%s\n' 'No USB drive with this key file was found.' >&2; return 1; }
 }
 
 take_drive() {
     local device
-    device=$(stat -Lc '%d' .) || return 1
+    # Queued workers must not hold the mount open during an offline check.
+    device=$(stat -Lc '%d' "$1") || return 1
     [[ "$device" =~ ^[0-9]+$ ]] || return 1
-    exec 8>>"$STATE/locks/usb-$device.lock" && flock "${1:--x}" 8
+    exec 8>>"$STATE/locks/usb-$device.lock" && flock "${2:--x}" 8
 }
 
 open_usb_log() {
@@ -127,6 +134,14 @@ open_usb_log() {
     set +o noclobber
 }
 
+flush_usb() {
+    local result=0
+    # syncfs can report write errors that a global sync alone cannot report.
+    if [[ "$(sync --help 2>&1)" == *"-f"* ]]; then sync -f . || result=1; fi
+    sync || result=1
+    return "$result"
+}
+
 write_usb_finish() {
     local key="$1" stamp temporary marker=".finish-mirror-$1.txt"
     [[ "$key" =~ ^[a-z0-9]{32}$ ]] || return 1
@@ -134,7 +149,7 @@ write_usb_finish() {
     stamp=$(date '+%Y-%m-%d-%H-%M-%S') || return 1
     temporary=$(mktemp "./$marker.XXXXXX") || return 1
     if printf '%s\n' "$stamp" > "$temporary" && mv -fT -- "$temporary" "$marker"; then
-        sync
+        flush_usb
         return $?
     fi
     rm -f -- "$temporary"
@@ -151,12 +166,24 @@ read_usb_finish() {
         '+%Y-%m-%d %H:%M:%S' 2>/dev/null
 }
 
-load_job() {
-    [[ -f "$JOB/config" ]] || return 1
-    {
-        IFS= read -r NAME && IFS= read -r KEY && mapfile -t SOURCES
-    } < "$JOB/config" || return 1
+parse_job() {
+    IFS= read -r NAME && IFS= read -r KEY && mapfile -t SOURCES || return 1
+    # Older jobs have only absolute source paths after the key.
+    DELETE_FIRST=0 CHECK_USB=0
+    if [[ "${SOURCES[0]}" == options=* ]]; then
+        [[ "${SOURCES[0]}" =~ ^options=([01]),([01])$ ]] || return 1
+        DELETE_FIRST=${BASH_REMATCH[1]} CHECK_USB=${BASH_REMATCH[2]}
+        SOURCES=("${SOURCES[@]:1}")
+    fi
     [[ "$KEY" =~ ^[a-z0-9]{32}$ && ${#SOURCES[@]} -gt 0 ]]
+}
+
+load_job() {
+    [[ -f "$JOB/config" ]] && parse_job < "$JOB/config"
+}
+
+job_text() {
+    printf '%s\n' "$NAME" "$KEY" "options=$DELETE_FIRST,$CHECK_USB" "${SOURCES[@]}"
 }
 
 load_status() {

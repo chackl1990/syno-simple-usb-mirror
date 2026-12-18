@@ -4,15 +4,18 @@ const $ = (id) => document.getElementById(id);
 const actionMenu = $('actions-menu');
 const labels = {
   never: 'Ready', waiting: 'Queued', running: 'Running',
-  cancelling: 'Cancelling', finalizing: 'Flushing writes',
+  cancelling: 'Cancelling', finalizing: 'Flushing writes', checking: 'Checking USB',
   cancelled: 'Cancelled', interrupted: 'Interrupted', success: 'Succeeded', error: 'Failed',
 };
-const activeStates = ['waiting', 'running', 'cancelling', 'finalizing'];
+const activeStates = ['waiting', 'running', 'cancelling', 'finalizing', 'checking'];
 let editId = '';
+let originalCheckKey = '';
+let savingJob = false;
 let markerId = '';
 let logId = '';
 let loading = false;
 let signature = '';
+const usbSamples = new Map();
 let scheduleJob = null;
 let scheduleBusy = false;
 let rightsBusy = false;
@@ -75,7 +78,12 @@ function populateActions(job) {
   const focused = actionMenu.contains(document.activeElement) ? document.activeElement.textContent : '';
   const active = activeStates.includes(job.status);
   const buttons = [
-    action('Run', () => change('start', job.id), active),
+    action('Run', async () => {
+      if (!job.checkUsb) return change('start', job.id);
+      await DsmSchedule.runChecked(job);
+      feedback('Backup requested in DSM Task Scheduler.');
+      await refresh();
+    }, active),
     action('Cancel', async () => {
       await change('stop', job.id);
       await showLog(job);
@@ -120,6 +128,21 @@ function timestamp(value) {
   return time;
 }
 
+function usbRates(job) {
+  const sample = job.usbIO;
+  const previous = usbSamples.get(job.id);
+  if (sample) usbSamples.set(job.id, sample);
+  else usbSamples.delete(job.id);
+  if (!sample || previous?.mount !== sample.mount) return ['—', '—'];
+  const seconds = sample.time - previous.time;
+  if (seconds <= 0 || seconds > 15) return ['—', '—'];
+  // Linux reports both disk counters in 512-byte sectors.
+  return ['read', 'written'].map((key) => {
+    const sectors = sample[key] - previous[key];
+    return sectors >= 0 ? (sectors * 512 / seconds / 1e6).toFixed(1) : '—';
+  });
+}
+
 function render(jobs) {
   const next = JSON.stringify(jobs);
   if (next === signature) return;
@@ -133,8 +156,8 @@ function render(jobs) {
     if (!row) {
       row = body.insertRow(index);
       row.dataset.jobId = job.id;
-      for (let column = 0; column < 6; column++) row.insertCell();
-      const actions = row.cells[5];
+      for (let column = 0; column < 8; column++) row.insertCell();
+      const actions = row.cells[7];
       actions.className = 'actions';
       const trigger = actions.appendChild(document.createElement('button'));
       trigger.type = 'button';
@@ -146,7 +169,7 @@ function render(jobs) {
       body.insertBefore(row, body.rows[index]);
     }
     previous.delete(job.id);
-    const [name, state, drive, started, success, actions] = row.cells;
+    const [name, state, drive, read, write, started, success, actions] = row.cells;
     name.className = 'job-name';
     name.textContent = job.name;
     state.textContent = labels[job.status] || job.status;
@@ -155,26 +178,34 @@ function render(jobs) {
     }
     state.dataset.state = job.status;
     drive.className = 'drive-status';
-    if (job.driveCompleted) {
+    if (job.status === 'checking' && !job.driveFound) {
+      drive.textContent = 'Offline for check';
+    } else if (job.driveCompleted) {
       drive.replaceChildren('Last completed ', timestamp(job.driveCompleted));
     } else {
       drive.textContent = job.driveFound ? 'Not yet completed' : 'Drive not found';
     }
+    read.className = write.className = 'speed';
+    [read.textContent, write.textContent] = usbRates(job);
     started.replaceChildren(job.lastStarted ? timestamp(job.lastStarted) : '—');
     success.replaceChildren(job.lastSuccess ? timestamp(job.lastSuccess) : '—');
     const trigger = actions.firstElementChild;
     trigger.setAttribute('aria-label', 'Actions for ' + job.name);
     trigger.onclick = () => toggleActions(job, trigger);
     if (openActionMenu?.trigger === trigger &&
-        (openActionMenu.job.status !== job.status || openActionMenu.job.name !== job.name)) {
+        (openActionMenu.job.status !== job.status || openActionMenu.job.name !== job.name ||
+         openActionMenu.job.checkUsb !== job.checkUsb)) {
       openActionMenu.job = job;
       populateActions(job);
     }
   }
-  for (const row of previous.values()) row.remove();
+  for (const [id, row] of previous) {
+    usbSamples.delete(id);
+    row.remove();
+  }
   if (!jobs.length) {
     const cell = body.insertRow().insertCell();
-    cell.colSpan = 6;
+    cell.colSpan = 8;
     cell.textContent = 'No backup jobs yet.';
   }
   if (openActionMenu) {
@@ -267,6 +298,22 @@ async function showLog(job) {
   await refreshLog(job.id);
 }
 
+function updateCheckFields() {
+  const enabled = $('check-usb').checked;
+  const changed = (enabled ? $('key').value : '') !== originalCheckKey;
+  $('check-info').hidden = !enabled;
+  $('check-auth').hidden = !changed || window.location.protocol !== 'https:';
+  $('check-password').required = !$('check-auth').hidden;
+  if (!changed) $('check-password').value = '';
+}
+
+$('check-usb').onchange = updateCheckFields;
+$('key').oninput = updateCheckFields;
+$('editor').addEventListener('cancel', (event) => {
+  if (savingJob) event.preventDefault();
+});
+$('editor').addEventListener('close', () => { $('check-password').value = ''; });
+
 async function edit(id = '') {
   const [values, choices] = await Promise.all([
     id ? request('edit', id) : request('key'),
@@ -278,6 +325,11 @@ async function edit(id = '') {
   $('edit-title').textContent = id ? 'Edit backup' : 'Create backup';
   $('name').value = name;
   $('key').value = key;
+  const options = selected[0]?.startsWith('options=') ? selected.shift().slice(8).split(',') : [];
+  $('delete-first').checked = options[0] === '1';
+  $('check-usb').checked = options[1] === '1';
+  originalCheckKey = $('check-usb').checked ? key : '';
+  updateCheckFields();
   $('edit-error').textContent = '';
   for (const label of $('sources').querySelectorAll('label')) label.remove();
   const access = new Map(choices.sources.map(({ path, readable }) => [path, readable]));
@@ -315,11 +367,12 @@ function scheduleInputs(values, hasTask) {
   for (const field of ['schedule-enabled', 'schedule-time', 'schedule-days', 'schedule-password', 'schedule-save']) {
     $(field).disabled = !editable;
   }
-  $('schedule-remove').hidden = !hasTask;
+  $('schedule-remove').hidden = !hasTask || Boolean(scheduleJob.checkUsb);
   $('schedule-remove').disabled = !secure;
   $('schedule-message').textContent = !secure
     ? 'Open DSM over HTTPS to edit schedules.'
-    : values.supported ? '' : 'Edit this advanced schedule in DSM Task Scheduler.';
+    : !values.supported ? 'Edit this advanced schedule in DSM Task Scheduler.'
+    : scheduleJob.checkUsb ? 'Disable the schedule to keep USB checks available for manual runs.' : '';
 }
 
 async function openSchedule(job) {
@@ -385,17 +438,41 @@ $('schedule').addEventListener('close', () => {
 
 $('settings').onsubmit = async (event) => {
   event.preventDefault();
+  if (savingJob) return;
+  savingJob = true;
   const submit = event.submitter;
   submit.disabled = true;
+  $('settings').querySelector('[data-close]').disabled = true;
+  const password = $('check-password').value;
+  $('check-password').value = '';
   try {
     const sources = [...$('sources').querySelectorAll('input:checked')].map((input) => input.value);
-    await request('save', editId, 'POST', [$('name').value, $('key').value, ...sources].join('\n'));
+    const name = $('name').value;
+    const key = $('key').value;
+    const check = $('check-usb').checked;
+    const options = `options=${Number($('delete-first').checked)},${Number(check)}`;
+    const body = [name, key, options, ...sources].join('\n');
+    let id = editId;
+    if (check || originalCheckKey) {
+      if (window.location.protocol !== 'https:') throw new Error('Open DSM over HTTPS to manage USB checks.');
+      // Validate before changing a DSM task. Only persist the job after authorization.
+      id = (await request('prepare', id, 'POST', body)).trim();
+      try {
+        await DsmSchedule.setCheck({ id, name }, check ? key : '', password);
+      } catch (error) {
+        $('check-auth').hidden = false;
+        throw error;
+      }
+    }
+    await request(id && !editId ? 'create' : 'save', id, 'POST', body);
     $('editor').close();
     feedback('Job saved.');
     await refresh();
   } catch (error) {
     $('edit-error').textContent = error.message;
   } finally {
+    savingJob = false;
+    $('settings').querySelector('[data-close]').disabled = false;
     submit.disabled = false;
   }
 };

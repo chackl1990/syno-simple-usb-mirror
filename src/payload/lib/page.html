@@ -31,13 +31,14 @@ th,td{padding:9px 10px;border-bottom:1px solid #dde4ee}
 td.job-name{overflow-wrap:anywhere;min-width:96px}
 .timestamp{white-space:nowrap;font-variant-numeric:tabular-nums}
 .drive-status time{display:block;margin-top:3px}
+.speed{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 th:last-child,td.actions{text-align:right;width:1%}
 .actions-toggle{white-space:nowrap}
 .actions-toggle::after{content:"";display:inline-block;margin-left:8px;border:4px solid transparent;border-top-color:currentColor;transform:translateY(2px)}
 .actions-menu{position:fixed;z-index:2;min-width:144px;max-height:calc(100vh - 12px);overflow:auto;padding:4px;background:white;border:1px solid #d5deeb;border-radius:4px;box-shadow:0 4px 12px #2530442b}
 .actions-menu button{display:block;width:100%;background:transparent;border:0;text-align:left;padding:7px 10px}
 .actions-menu button:hover:enabled,.actions-menu button:focus-visible{background:#edf4fb}
-@media(max-width:720px){th,td{padding:8px 7px}.timestamp{white-space:normal}}
+@media(max-width:1090px){th,td{padding:8px 7px}.timestamp{white-space:normal}}
 [data-state=running]{color:#1663a5;white-space:nowrap}[data-state=error],[data-state=interrupted],#feedback[data-error=true]{color:#a52527}
 [data-state=success]{color:#13734c}
 #feedback{min-height:20px;margin-top:8px}
@@ -65,7 +66,10 @@ fieldset label{display:block;font-weight:400;padding:3px}
 <header><div><h1>SynoSimpleUSBMirror</h1><small>Mirror Synology shared folders to USB drives identified by a per-job key file.</small></div><div class="toolbar"><button id="refresh">Refresh</button><button class="primary" id="new">Create backup</button></div></header>
 <p id="counts" aria-live="polite"></p>
 <p id="feedback" role="status">Connecting to DSM…</p>
-<div class="table"><table><thead><tr><th>Job</th><th>Status</th><th>USB drive</th><th>Last started</th><th>Last successful completion</th><th>Actions</th></tr></thead><tbody id="jobs"></tbody></table></div>
+<div class="table"><table><thead><tr><th>Job</th><th>Status</th><th>USB drive</th>
+<th class="speed" title="All reads on the USB drive">USB read<br><small>MB/s</small></th>
+<th class="speed" title="All writes on the USB drive">USB write<br><small>MB/s</small></th>
+<th>Last started</th><th>Last successful completion</th><th>Actions</th></tr></thead><tbody id="jobs"></tbody></table></div>
 <div id="actions-menu" class="actions-menu" role="group" aria-label="Job actions" hidden></div>
 <details id="share-overview">
 <summary>NAS shared folders and grant share permissions</summary>
@@ -102,6 +106,12 @@ fieldset label{display:block;font-weight:400;padding:3px}
 <span class="hint">Use exactly 32 lowercase letters or digits.</span>
 <fieldset id="sources"><legend>Source shares</legend></fieldset>
 <p class="hint">Selected shares are mirrored directly to the USB root. Files removed from a source are also removed from its mirror folder.</p>
+<label><input id="delete-first" type="checkbox"> Delete obsolete files before copying each share</label>
+<p class="hint">Frees up USB space. Deletions cannot be undone if copying fails.</p>
+<label><input id="check-usb" type="checkbox"> Check and repair the USB file system after backup</label>
+<p class="hint" id="check-info" hidden>After a successful copy, DSM temporarily unmounts the target partition. Repair can change files. Requires a supported exFAT, FAT or ext2–4 tool and a DSM task, even for manual runs.</p>
+<label id="check-auth" hidden>DSM password to authorize the task change
+<input id="check-password" type="password" autocomplete="off"></label>
 <div class="dialog-actions"><button type="button" data-close="editor">Cancel</button><button class="primary">Save</button></div>
 <p id="edit-error" role="alert"></p>
 </form>

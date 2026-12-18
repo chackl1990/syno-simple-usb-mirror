@@ -26,8 +26,22 @@ const DsmSchedule = (() => {
     return answer.data;
   }
 
-  function scriptFor(id) {
+  const checkHash = 'e5801272dc60feaddaf9d95f780cd607b0114e38cd214829105187702f1d1d6a';
+
+  function scriptFor(id, key = '') {
     if (!/^[a-z0-9]{32}$/.test(id)) throw new Error('Invalid backup job.');
+    if (key) {
+      if (!/^[a-z0-9]{32}$/.test(key)) throw new Error('Invalid USB key.');
+      // Pin the exact bytes executed as root, even if the package files change.
+      return [
+        'export PATH=/usr/bin:/bin:/usr/sbin:/sbin',
+        'unset BASH_ENV ENV',
+        'payload=$(cat /var/packages/synosimpleusbmirror/target/lib/check-usb.sh) || exit 1',
+        'digest=$(printf %s "$payload" | sha256sum) || exit 1',
+        '[ "${digest%% *}" = "' + checkHash + '" ] || exit 1',
+        'exec /bin/bash -p -c "$payload" usb-check ' + id + ' ' + key,
+      ].join('\n');
+    }
     return "PATH=/usr/bin:/bin:/usr/sbin:/sbin\nexec su -s /bin/bash -c 'exec /var/packages/synosimpleusbmirror/target/bin/run-backup scheduled " +
       id + "' synosimpleusbmirror";
   }
@@ -60,7 +74,8 @@ const DsmSchedule = (() => {
             candidate.name === 'USBMirror ' + job.id.slice(0, 12) ||
             candidate.name.startsWith('USBMirror ' + job.id.slice(0, 12) + ' '));
         const action = typeof candidate.action === 'string' ? candidate.action : '';
-        const possibleMirror = !action || action.includes('/synosimpleusbmirror/target/bin/run-backup');
+        const possibleMirror = !action || action.includes('/synosimpleusbmirror/target/bin/run-backup') ||
+          action.includes('/synosimpleusbmirror/target/lib/check-usb.sh');
         if (!nameMatches && !possibleMirror) continue;
         if (candidate.type !== 'script' || candidate.real_owner !== 'root' ||
             !/^\d+$/.test(String(candidate.id))) {
@@ -69,9 +84,11 @@ const DsmSchedule = (() => {
         }
         const task = await webApi(taskApi, 4, 'get', { id: candidate.id, real_owner: 'root' });
         const extra = parse(task?.extra);
+        const script = normalizeScript(extra?.script);
+        const checkKey = / usb-check [a-z0-9]{32} ([a-z0-9]{32})$/.exec(script)?.[1] || '';
         if (String(task?.id) === String(candidate.id) && task.real_owner === 'root' &&
-            normalizeScript(extra?.script) === command) {
-          matches.push({ ...task, extra });
+            script === (checkKey ? scriptFor(job.id, checkKey) : command)) {
+          matches.push({ ...task, extra, checkKey });
         } else if (nameMatches) {
           conflict = true;
         }
@@ -122,6 +139,19 @@ const DsmSchedule = (() => {
     };
     const task = await find(job);
     if (task && !formValues(task).supported) throw new Error('Edit this advanced schedule in DSM Task Scheduler.');
+    if (job.checkUsb && !task?.checkKey) throw new Error('Save the backup again to authorize file system checks.');
+    const saved = await writeTask(job, task, schedule, settings.enabled, task?.checkKey || '', password);
+    const verified = formValues(saved);
+    if (!verified.supported || verified.enabled !== settings.enabled ||
+        verified.time !== settings.time || [...verified.days].sort((a, b) => a - b).join(',') !== days.join(',')) {
+      throw new Error('Could not verify the saved schedule in DSM. Check the task in Task Scheduler.');
+    }
+  }
+
+  async function writeTask(job, task, schedule, enabled, checkKey, password) {
+    if (window.location.protocol !== 'https:') throw new Error('Open DSM over HTTPS to change tasks.');
+    if (!password) throw new Error('Enter your DSM password to confirm.');
+    const script = scriptFor(job.id, checkKey);
     const auth = await webApi('SYNO.Core.User.PasswordConfirm', 2, 'auth', { password });
     if (typeof auth?.SynoConfirmPWToken !== 'string' || !auth.SynoConfirmPWToken) {
       throw new Error('DSM did not return password confirmation.');
@@ -132,23 +162,40 @@ const DsmSchedule = (() => {
       name: task?.name || taskName(job),
       owner: 'root',
       real_owner: 'root',
-      enable: settings.enabled,
+      enable: enabled,
       schedule: JSON.stringify(schedule),
       extra: JSON.stringify({
         notify_enable: false,
         notify_mail: '',
         notify_if_error: false,
         ...extra,
-        script: scriptFor(job.id),
+        script,
       }),
       SynoConfirmPWToken: auth.SynoConfirmPWToken,
     });
     const saved = await find(job);
-    const verified = formValues(saved);
-    if (!saved || !verified.supported || verified.enabled !== settings.enabled ||
-        verified.time !== settings.time || [...verified.days].sort((a, b) => a - b).join(',') !== days.join(',')) {
-      throw new Error('Could not verify the saved schedule in DSM. Check the task in Task Scheduler.');
+    if (!saved || saved.checkKey !== checkKey || formValues(saved).enabled !== enabled) {
+      throw new Error('DSM did not confirm the requested task. Check Task Scheduler.');
     }
+    return saved;
+  }
+
+  async function setCheck(job, key, password) {
+    const task = await find(job);
+    if ((task?.checkKey || '') === key) return;
+    // Keep an existing schedule intact. A new task runs only on demand.
+    const plan = task ? parse(task.schedule) : {
+      date_type: 0, repeat_date: 1001, week_day: weekdays.join(','), hour: 2, minute: 0,
+      repeat_hour: 0, repeat_min: 0, last_work_hour: 2, monthly_week: '[]',
+    };
+    await writeTask(job, task, plan, Boolean(task && formValues(task).enabled), key, password);
+  }
+
+  async function runChecked(job) {
+    if (window.location.protocol !== 'https:') throw new Error('Open DSM over HTTPS to run this backup.');
+    const task = await find(job);
+    if (!task?.checkKey) throw new Error('Save the backup again to authorize file system checks.');
+    await webApi(taskApi, 2, 'run', { tasks: JSON.stringify([{ id: task.id, real_owner: 'root' }]) });
   }
 
   async function remove(job) {
@@ -160,5 +207,5 @@ const DsmSchedule = (() => {
     return true;
   }
 
-  return { webApi, find, formValues, save, remove };
+  return { webApi, find, formValues, save, setCheck, runChecked, remove };
 })();

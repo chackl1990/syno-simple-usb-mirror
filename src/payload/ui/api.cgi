@@ -71,6 +71,23 @@ existing_job() {
         respond '404 Not Found' 'Job not found.'
 }
 
+send_usb_io() {
+    local block="/sys/dev/block/$DRIVE_DEVICE" read_sectors written_sectors uptime
+    [[ "$DRIVE_MOUNT_ID" =~ ^[0-9]+$ && "$DRIVE_DEVICE" =~ ^[0-9]+:[0-9]+$ ]] || return
+    # FUSE mounts can have a virtual device number. Use their backing device.
+    if [[ ! -r "$block/stat" && "$DRIVE_SOURCE" =~ ^/dev/([a-zA-Z0-9_-]+)$ ]]; then
+        block="/sys/class/block/${BASH_REMATCH[1]}"
+    fi
+    # For a partition, report totals for the parent drive.
+    if [[ -f "$block/partition" ]]; then block="$block/.."; fi
+    read -r _ _ read_sectors _ _ _ written_sectors _ 2>/dev/null < "$block/stat" &&
+        read -r uptime _ 2>/dev/null < /proc/uptime || return
+    [[ "$read_sectors" =~ ^[0-9]+$ && "$written_sectors" =~ ^[0-9]+$ &&
+       "$uptime" =~ ^[0-9]+([.][0-9]+)?$ ]] || return
+    printf ',"usbIO":{"mount":"%s:%s","time":%s,"read":%s,"written":%s}' \
+        "$DRIVE_MOUNT_ID" "$DRIVE_DEVICE" "$uptime" "$read_sectors" "$written_sectors"
+}
+
 send_list() {
     local config id separator= RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS
     local drive_found drive_completed current
@@ -83,9 +100,9 @@ send_list() {
         load_job || continue
         load_status
         if active; then
-            case "$RUN_STATUS" in waiting|running|cancelling|finalizing) ;; *) RUN_STATUS=waiting ;; esac
+            case "$RUN_STATUS" in waiting|running|cancelling|finalizing|checking) ;; *) RUN_STATUS=waiting ;; esac
         else
-            case "$RUN_STATUS" in waiting|running|cancelling|finalizing) RUN_STATUS=interrupted ;; esac
+            case "$RUN_STATUS" in waiting|running|cancelling|finalizing|checking) RUN_STATUS=interrupted ;; esac
         fi
         drive_found=false drive_completed=
         if find_drive 2>/dev/null; then
@@ -95,6 +112,7 @@ send_list() {
         printf '%s{"id":' "$separator"; json_string "$id"
         printf ',"name":'; json_string "$NAME"
         printf ',"status":'; json_string "$RUN_STATUS"
+        if [[ "$CHECK_USB" == 1 ]]; then printf ',"checkUsb":true'; fi
         if [[ "$RUN_STATUS" == running ]] &&
             IFS= read -r current 2>/dev/null < "$JOB/current-source" &&
             [[ "$current" =~ ^[1-9][0-9]*$ ]] && (( current <= ${#SOURCES[@]} )); then
@@ -104,6 +122,7 @@ send_list() {
         printf ',"lastStarted":'; json_string "$LAST_STARTED"
         printf ',"lastSuccess":'; json_string "$LAST_SUCCESS"
         printf ',"driveFound":%s,"driveCompleted":' "$drive_found"; json_string "$drive_completed"
+        if [[ "$drive_found" == true ]]; then send_usb_io; fi
         printf '}'
         separator=,
     done
@@ -141,14 +160,9 @@ read_body() {
 save() {
     local source folder temporary
     local -A selected=()
-    local -a lines
     read_body
-    mapfile -t lines <<< "$BODY"
-    NAME=${lines[0]}
-    KEY=${lines[1]}
-    SOURCES=("${lines[@]:2}")
-    [[ -n "$NAME" && ${#NAME} -le 240 && ! "$NAME" =~ [[:cntrl:]] &&
-        "$KEY" =~ ^[a-z0-9]{32}$ && ${#SOURCES[@]} -gt 0 ]] ||
+    parse_job <<< "$BODY" &&
+        [[ -n "$NAME" && ${#NAME} -le 240 && ! "$NAME" =~ [[:cntrl:]] ]] ||
         bad 'A name, a 32-character FILEKEY, and at least one source share are required.'
     for source in "${SOURCES[@]}"; do
         source_valid "$source" || bad 'At least one source is unavailable or unreadable.'
@@ -156,14 +170,20 @@ save() {
         [[ ! ${selected["$folder"]+yes} ]] || bad 'Two selected shares have the same destination name.'
         selected["$folder"]=1
     done
-    if [[ -z "$ID" ]]; then
+    if [[ "$ACTION" == prepare && -z "$ID" ]]; then
+        ID=$(random_key) || failed 'Could not allocate a job ID.'
+        respond '200 OK' "$ID"
+    elif [[ "$ACTION" == create ]]; then
+        open_job "$ID" && mkdir -- "$JOB" || failed 'Could not create the job.'
+    elif [[ -z "$ID" ]]; then
         ID=$(random_key) && open_job "$ID" && mkdir -- "$JOB" || failed 'Could not create the job.'
     else
         existing_job
     fi
     take_job || busy
+    if [[ "$ACTION" == prepare ]]; then respond '200 OK' "$ID"; fi
     temporary=$(mktemp "$JOB/config.XXXXXX") || failed 'Could not open the file.'
-    if ! { printf '%s\n' "$NAME" "$KEY" "${SOURCES[@]}"; } > "$temporary" ||
+    if ! job_text > "$temporary" ||
         ! mv -f -- "$temporary" "$JOB/config"; then
         rm -f -- "$temporary"
         failed 'Could not save the job.'
@@ -177,7 +197,7 @@ create_marker() {
     take_job || busy
     load_job || failed 'Could not read the job.'
     usb_valid "$BODY" && cd -- "$BODY" || bad 'Select a connected USB drive.'
-    take_drive -n || respond '409 Conflict' 'This USB drive is in use.'
+    take_drive "$BODY" -n || respond '409 Conflict' 'This USB drive is in use.'
     usb_valid "$BODY" && [[ "$BODY" -ef . ]] || bad 'The USB drive changed.'
     if [[ ! -L ".drvky-mirror-$KEY" && -f ".drvky-mirror-$KEY" ]]; then
         respond '200 OK' 'The key file already exists.'
@@ -193,6 +213,7 @@ start_job() {
     existing_job
     take_job || busy
     load_job || failed 'Could not read the job.'
+    [[ "$CHECK_USB" == 0 ]] || respond '409 Conflict' 'Use the authorized DSM task for this backup.'
     begin_run || failed 'Could not initialize the backup run.'
     if command -v setsid >/dev/null 2>&1; then
         nohup setsid "$TARGET/bin/run-backup" web "$ID" </dev/null >>"$JOB/last.log" 2>&1 &
@@ -211,6 +232,7 @@ stop_job() {
     case "$phase" in
         cancelling) respond '202 Accepted' 'Cancellation has already been requested.' ;;
         finalizing) respond '409 Conflict' 'The backup is already finalizing and flushing pending writes.' ;;
+        checking) respond '409 Conflict' 'A file system check cannot be cancelled.' ;;
         waiting|running) ;;
         *) respond '409 Conflict' 'This backup is already stopping.' ;;
     esac
@@ -241,7 +263,7 @@ case "${REQUEST_METHOD:-}:$ACTION" in
         existing_job
         load_job || failed 'Could not load the job.'
         headers '200 OK' 'text/plain'
-        printf '%s\n' "$NAME" "$KEY" "${SOURCES[@]}"
+        job_text
         ;;
     GET:log)
         existing_job
@@ -259,7 +281,7 @@ case "${REQUEST_METHOD:-}:$ACTION" in
         rm -f -- "$STATE/rights/$ID.result" || failed 'Could not remove the result file.'
         respond '200 OK' ''
         ;;
-    POST:save) save ;;
+    POST:save|POST:prepare|POST:create) save ;;
     POST:marker) create_marker ;;
     POST:start) start_job ;;
     POST:stop) stop_job ;;

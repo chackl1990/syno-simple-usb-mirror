@@ -32,6 +32,7 @@ Use **Actions → Log** to follow progress or **Actions → Cancel** to stop a q
 | --- | --- |
 | **Status** | The job state. **Running (2/5)** means the job is processing the second of five selected shares. |
 | **USB drive** | **Drive not found**, **Not yet completed**, or **Last completed** with the date and time recorded on the drive. |
+| **USB read** and **USB write** | Average read and write rates in MB/s for the connected disk, including other programs and partitions. The first reading needs two samples. A dash means no reading is available. |
 | **Last started** | When the NAS accepted the latest run, even if it then had to wait for the USB drive. |
 | **Last successful completion** | When the latest successful run finished. |
 
@@ -39,7 +40,7 @@ The NAS stores both job timestamps.
 
 ### How mirroring works
 
-Each selected share is mirrored into a folder with the same name at the root of the USB drive. After a successful copy pass, the app removes files from the mirror folder if they no longer exist in the source. Keep unrelated files outside the mirror folders. The app flushes pending writes before reporting success.
+Each selected share is mirrored into a folder with the same name at the root of the USB drive. By default, the app removes files absent from the source only after a successful copy pass for that share. Keep unrelated files outside the mirror folders. Every run flushes pending writes after the copy passes. The app also flushes the completion marker before reporting success.
 
 | USB path | Purpose |
 | --- | --- |
@@ -49,6 +50,19 @@ Each selected share is mirrored into a folder with the same name at the root of 
 | `/.finish-mirror-<FILEKEY>.txt` | Last successful completion time |
 
 Deleting a job keeps its USB files. During uninstall, selecting **Delete app settings** removes jobs and local logs from the NAS. USB data is kept.
+
+### Optional backup settings
+
+Both options are off by default, including for jobs created with earlier versions.
+
+- **Delete obsolete files before copying each share** frees space on a nearly full drive. For each share, rsync removes files missing from the source before copying new or changed files. **A failed or cancelled copy cannot undo those deletions.**
+- **Check and repair the USB file system after backup** runs once after all shares have copied successfully and pending writes have been flushed. Repair can modify data. Test with a separate USB drive first.
+
+To change the repair setting, open DSM over HTTPS and confirm the task change with your DSM password. The app preserves an existing schedule or creates a disabled task for manual runs. Use **Actions → Run** for an immediate backup. To stop scheduled runs while keeping manual checks, clear **Enable schedule**. Copying continues under the restricted package account. DSM runs the offline check with administrator privileges.
+
+The check temporarily unmounts only the target partition. It requires a native exFAT, FAT or ext2/3/4 mount and the corresponding DSM tool (`fsck.exfat`, `fsck.fat`/`fsck.vfat` or `e2fsck`). Close files and stop other users of that partition before the backup. The app refuses to force an unmount. It skips repairs on unsupported mounts, including NTFS and FUSE. For NTFS, use Windows to check the drive.
+
+The job reports a failure if the requested check cannot run, repair fails or the drive cannot be remounted. See **Actions → Log** for details. If errors remain, the app attempts a read-only remount. Check **External Devices** in DSM before using the drive again.
 
 ## Email on failure
 

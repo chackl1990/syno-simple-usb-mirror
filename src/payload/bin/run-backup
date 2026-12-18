@@ -3,11 +3,13 @@ source /var/packages/synosimpleusbmirror/target/lib/common.sh || exit 1
 
 mode=$1
 id=$2
-if [[ "$mode" == scheduled ]]; then
+if [[ "$mode" == scheduled || "$mode" == checked ]]; then
     open_job "$2" && [[ -f "$JOB/config" ]] || exit 1
     take_lifecycle -s && [[ -f "$ENABLED" ]] && take_job || exit 1
     [[ -f "$JOB/config" ]] || exit 1
-    exec >>"$JOB/last.log" 2>&1
+    # Only the authorized DSM task supplies these two private pipes.
+    if [[ "$mode" == checked ]]; then exec 3<&0 4>&1; fi
+    exec </dev/null >>"$JOB/last.log" 2>&1
     begin_run || { echo 'Could not initialize the backup run.' >&2; exit 1; }
 else
     open_job "$2" &&
@@ -15,10 +17,10 @@ else
         exit 1
 fi
 
-if [[ "$mode" == scheduled || "$mode" == web ]]; then
+if [[ "$mode" == scheduled || "$mode" == checked || "$mode" == web ]]; then
     # Use a dedicated process group for each run, including scheduled runs.
     set -m
-    "$TARGET/bin/run-backup" worker "$id" &
+    "$TARGET/bin/run-backup" worker "$id" "$mode" &
     child=$!
     set +m
     trap 'kill -TERM -- "-$child" 2>/dev/null || true; wait "$child"; exit 1' INT TERM
@@ -58,19 +60,42 @@ abort_run() {
         printf '%s\n' 'Backup cancelled.' >&5
     fi
     if [[ -e "/proc/$$/fd/8" ]]; then
-        sync || printf '%s\n' 'Could not flush pending writes after cancellation.' >&2
+        flush_usb || printf '%s\n' 'Could not flush pending writes after cancellation.' >&2
     fi
     finish 130 cancelled
+}
+
+check_after_copy() {
+    local code message
+    write_status checking || return 1
+    echo 'Checking the USB file system and repairing errors…'
+    # Release the mount, but keep the job, drive and lifecycle locks until completion.
+    cd -- "$JOB" || return 1
+    printf '%s %s\n' "$DRIVE_MOUNT_ID" "$KEY" >&4 || return 1
+    read -r code message <&3 || { echo 'Lost contact with the DSM check task.'; return 1; }
+    printf '%s\n' "$message"
+    [[ "$code" == 0 ]] || return 1
+    usb_valid "$DRIVE" && [[ "$USB_DEVICE" == "$DRIVE_DEVICE" && "$USB_SOURCE" == "$DRIVE_SOURCE" ]] &&
+        cd -- "$DRIVE" && [[ "$DRIVE" -ef . ]] || {
+            echo 'The original USB partition was not restored.'
+            return 1
+        }
 }
 
 trap abort_run INT TERM
 record_worker || finish 1
 load_job || finish 1
 printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$NAME"
-find_drive && cd -- "$DRIVE" || finish 1
+if [[ "$CHECK_USB" == 1 && "$3" != checked ]]; then
+    echo 'Save the backup again to authorize file system checks in DSM.'
+    finish 1
+fi
+find_drive || finish 1
 printf 'USB destination: %s\nWaiting for the USB drive lock.\n' "$DRIVE"
-take_drive || finish 1
-usb_valid "$DRIVE" && [[ "$DRIVE" -ef . ]] || finish 1
+take_drive "$DRIVE" || finish 1
+usb_valid "$DRIVE" && [[ "$USB_DEVICE" == "$DRIVE_DEVICE" && "$USB_SOURCE" == "$DRIVE_SOURCE" ]] &&
+    cd -- "$DRIVE" && [[ "$DRIVE" -ef . && -f ".drvky-mirror-$KEY" && ! -L ".drvky-mirror-$KEY" ]] || finish 1
+DRIVE_MOUNT_ID=$USB_MOUNT_ID
 stamp=$(date '+%Y-%m-%d-%H-%M-%S')
 if [[ -f ".mirror-log-$KEY/$stamp.log" ]]; then
     sleep 1
@@ -86,7 +111,8 @@ echo "USB log: $DRIVE/$USB_LOG_PATH"
 set -o pipefail
 {
     printf 'Start: %s\nJob: %s\n' "$stamp" "$NAME"
-    MIRROR_PROGRESS="$JOB/current-source" "$TARGET/bin/mirror-backup" "$DRIVE" "$KEY" "${SOURCES[@]}"
+    MIRROR_PROGRESS="$JOB/current-source" MIRROR_DELETE_FIRST="$DELETE_FIRST" \
+        "$TARGET/bin/mirror-backup" "$DRIVE" "$KEY" "${SOURCES[@]}" 3<&- 4>&-
     mirror_status=$?
     printf 'Copy pass finished (exit %s). Flushing pending writes.\n' "$mirror_status"
     (( mirror_status == 0 ))
@@ -101,13 +127,17 @@ if [[ "$phase" == cancelling ]]; then abort_run; fi
 write_status finalizing || finish 1
 exec 6>&-
 echo 'Waiting for Linux to flush pending writes…'
-if ! sync; then
+if ! flush_usb; then
     echo 'Could not flush pending writes.' >&2
     result=1
 fi
-if ! usb_valid "$DRIVE" || [[ ! "$DRIVE" -ef . ]]; then
+if ! usb_valid "$DRIVE" || [[ "$USB_MOUNT_ID" != "$DRIVE_MOUNT_ID" || ! "$DRIVE" -ef . ]]; then
     echo 'The USB drive became unavailable after flushing pending writes.' >&2
     result=1
+fi
+if (( result == 0 && CHECK_USB == 1 )); then
+    check_after_copy || finish 1
+    write_status finalizing || finish 1
 fi
 if (( result == 0 )); then
     if [[ -f ".drvky-mirror-$KEY" && ! -L ".drvky-mirror-$KEY" ]] &&

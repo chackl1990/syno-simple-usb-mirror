@@ -89,7 +89,7 @@ send_usb_io() {
 }
 
 send_list() {
-    local config id separator= RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS
+    local config id separator='' RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS RUN_WARNING
     local drive_found drive_completed current
     headers '200 OK' 'application/json'
     printf '{"jobs":['
@@ -112,6 +112,7 @@ send_list() {
         printf '%s{"id":' "$separator"; json_string "$id"
         printf ',"name":'; json_string "$NAME"
         printf ',"status":'; json_string "$RUN_STATUS"
+        if [[ "$RUN_STATUS" == warning ]]; then printf ',"warning":'; json_string "$RUN_WARNING"; fi
         if [[ "$CHECK_USB" == 1 ]]; then printf ',"checkUsb":true'; fi
         if [[ "$RUN_STATUS" == running ]] &&
             IFS= read -r current 2>/dev/null < "$JOB/current-source" &&
@@ -122,7 +123,13 @@ send_list() {
         printf ',"lastStarted":'; json_string "$LAST_STARTED"
         printf ',"lastSuccess":'; json_string "$LAST_SUCCESS"
         printf ',"driveFound":%s,"driveCompleted":' "$drive_found"; json_string "$drive_completed"
-        if [[ "$drive_found" == true ]]; then send_usb_io; fi
+        if [[ "$drive_found" == true ]]; then
+            send_usb_io
+            if read_usb_space "$DRIVE" "$DRIVE_MOUNT_ID"; then
+                printf ',"usbSpace":{"usage":"%s","freeBytes":%s,"over90":%s}' \
+                    "$USB_USAGE" "$USB_FREE_BYTES" "$USB_OVER_90"
+            fi
+        fi
         printf '}'
         separator=,
     done

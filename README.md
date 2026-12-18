@@ -33,10 +33,16 @@ Use **Actions → Log** to follow progress or **Actions → Cancel** to stop a q
 | **Status** | The job state. **Running (2/5)** means the job is processing the second of five selected shares. |
 | **USB drive** | **Drive not found**, **Not yet completed**, or **Last completed** with the date and time recorded on the drive. |
 | **USB read** and **USB write** | Average read and write rates in MB/s for the connected disk, including other programs and partitions. The first reading needs two samples. A dash means no reading is available. |
+| **Usage** | Percentage of usable space in use on the selected USB partition. Values above 90% are highlighted. |
+| **Free Space** | Space available for backups on that partition, automatically shown in decimal MB, GB or TB. |
 | **Last started** | When the NAS accepted the latest run, even if it then had to wait for the USB drive. |
 | **Last successful completion** | When the latest successful run finished. |
 
 The NAS stores both job timestamps.
+
+Usage and free space refresh while the drive is connected. A dash means the partition is offline or the measurement is unavailable. Usage is calculated from used and available blocks, excluding reserved space.
+
+After copying and any optional repair, the app checks actual usage before rounding. **Over 90%** results in **Succeeded with warning** for both manual and scheduled backups. Exactly 90% does not trigger a warning. The app records the warning in the job log, the writable USB log and DSM Log Center, and sends a DSM notification to administrators. A skipped repair and high usage are reported together. The status describes the last backup even if the live readings change later.
 
 ### How mirroring works
 

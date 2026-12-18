@@ -17,6 +17,17 @@ with tempfile.TemporaryDirectory(dir=build) as temp:
     exe('id','echo administrators')
     exe('notify','printf "%s\\n" "$*" >> "$TEST_ROOT/notify"')
     exe('system-log','printf "%s\\n" "$*" >> "$TEST_ROOT/system-log"')
+    space=root/'space'
+    space.write_text('65000 35000\n')
+    exe('df','''
+[[ "$1" == -Pk && "$2" == "$TEST_ROOT/volumeUSB1/usbshare" ]] || exit 1
+read -r used free < "$TEST_ROOT/space" || exit 1
+target=$2
+if [[ "$used" == detached ]]; then target=/; used=99000; free=1000; fi
+echo 'Filesystem 1024-blocks Used Available Capacity Mounted on'
+# The rounded Use% must not determine either the warning or the displayed value.
+echo "/dev/test 110000 $used $free 91% $target"
+''')
     exe('sync','''
 if [[ "$1" == --help ]]; then echo 'sync -f'; exit 0; fi
 if [[ "$1" == -f ]]; then
@@ -174,10 +185,20 @@ exit 0
     assert drive_state(id1) == (True, '')
     io=jobs()[id1]['usbIO']
     assert (io['read'],io['written'],io['mount']) == (1000,2000,'35:8:1') and io['time']>0
+    assert jobs()[id1]['usbSpace']=={'usage':'65.0%','freeBytes':35000*1024,'over90':False}
+    other=root/'volumeUSB2/usbshare'
+    other.mkdir(parents=True)
+    mounts.write_text(entry+entry.replace('35 23 8:1','36 23 8:2').replace(str(usb),str(other)))
+    assert jobs()[id1]['usbSpace']['usage']=='65.0%'
+    mounts.write_text(entry)
+    for measurement in ('', '0 0\n', 'invalid 555\n', 'detached 0\n'):
+        space.write_text(measurement)
+        assert 'usbSpace' not in jobs()[id1]
+    space.write_text('65000 35000\n')
     mounts.write_text(entry.replace('8:1','0:44'))
     assert jobs()[id1]['usbIO']['read']==1000
     mounts.write_text('')
-    assert 'usbIO' not in jobs()[id1]
+    assert 'usbIO' not in jobs()[id1] and 'usbSpace' not in jobs()[id1]
     mounts.write_text(entry.replace(str(usb), str(usb)+'2'))
     assert json.loads(call('choices'))['drives']==[]
     call('marker',arg=id1,method='POST',body=str(usb),code=400)
@@ -336,6 +357,32 @@ exit 0
     assert 'Could not flush pending writes' in call('log',arg=id2)
     print('OK: USB counters, legacy defaults, delete-before per share and forced sync',flush=True)
 
+    space.write_text('90000 10000\n')
+    start(id1)
+    wait(id1,'success')
+    assert jobs()[id1]['usbSpace']=={'usage':'90.0%','freeBytes':10000*1024,'over90':False}
+    assert 'warning' not in jobs()[id1] and 'WARNING' not in call('log',arg=id1)
+    space.write_text('90001 9999\n')
+    script(pkg/'target/bin/run-backup','scheduled',id1)
+    job=jobs()[id1]
+    assert job['status']=='warning' and job['warning']=='space' and job['lastSuccess']==job['updated']
+    assert job['usbSpace']=={'usage':'>90%','freeBytes':9999*1024,'over90':True}
+    assert 'USB usage exceeds 90%' in call('log',arg=id1)
+    warning=(root/'system-log').read_text().splitlines()[-1]
+    assert warning.startswith('sys warn ') and '90%' in warning and 'repair' not in warning
+    assert (root/'notify').read_text().splitlines()[-1].endswith('notification:space_warning')
+    space.write_text('100000 0\n')
+    assert jobs()[id1]['usbSpace']=={'usage':'100.0%','freeBytes':0,'over90':True}
+    mounts.write_text('')
+    assert jobs()[id1]['warning']=='space' and 'usbSpace' not in jobs()[id1]
+    mounts.write_text(entry)
+    space.write_text('')
+    start(id1)
+    wait(id1,'success')
+    assert 'warning' not in jobs()[id1] and 'usbSpace' not in jobs()[id1]
+    space.write_text('65000 35000\n')
+    print('OK: usable space, strict 90% threshold, DSM warning, disconnect and missing readings',flush=True)
+
     checkjob=f'Check\n{k2}\noptions=0,1\n{src}'
     assert call('prepare',method='POST',arg=id2,body=checkjob).strip()==id2
     assert call('edit',arg=id2).strip()==first
@@ -368,6 +415,21 @@ exit 0
     assert finish2.read_text()!='prior result\n' and history(id2)[1]==jobs()[id2]['updated']
     assert (root/'system-log').read_text().splitlines()[-1].startswith('sys warn ')
     assert (root/'notify').read_text().splitlines()[-1].endswith('notification:warning')
+    assert jobs()[id2]['warning']=='check'
+    # RC4 status records had four lines and only one possible warning.
+    status=state/'jobs'/id2/'status'
+    status.write_text(''.join(status.read_text().splitlines(True)[:4]))
+    assert jobs()[id2]['warning']=='check'
+    space.write_text('95200 4800\n')
+    assert check_run('exfat',helper=missing,warning=True)==[]
+    assert jobs()[id2]['warning']=='both'
+    for log in (call('log',arg=id2),usb_log(),(root/'system-log').read_text().splitlines()[-1]):
+        assert '95.2%' in log and 'skipped' in log, log
+    assert (root/'notify').read_text().splitlines()[-1].endswith('notification:combined_warning')
+    check_run(warning=True)
+    assert jobs()[id2]['warning']=='space' and '95.2%' in usb_log()
+    assert usb_log().index('USB ext4 check completed') < usb_log().index('95.2%')
+    space.write_text('65000 35000\n')
     for helper in (legacy_check,checked):
         assert check_run('ntfs',helper=helper,warning=True)==[]
         assert 'WARNING' in call('log',arg=id2) and 'ntfs' in usb_log()

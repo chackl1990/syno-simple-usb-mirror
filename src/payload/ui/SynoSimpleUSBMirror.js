@@ -9,7 +9,7 @@
         constructor: function (config) {
             this.callParent([Ext.apply({
                 title: 'SynoSimpleUSBMirror',
-                width: 1000,
+                width: 1160,
                 height: 660,
                 minWidth: 560,
                 minHeight: 420,

@@ -1,11 +1,13 @@
-## SynoSimpleUSBMirror v1.3.5 (build 0014)
+## SynoSimpleUSBMirror v1.3.5 (build 0019) — RC 5
 
-- Mirror one or more NAS shares to USB on DSM 7.4 or later.
-- Manage backup jobs, weekly Task Scheduler schedules, live logs, and cancellation from the DSM desktop.
-- Open a single **Actions** menu per job to run, cancel, edit, or manage it.
-- See the last start and successful completion recorded on the NAS in separate columns.
-- See the backup run state in **Status** and the drive's completion status in **USB drive**. The table refreshes every five seconds while the window is visible.
-- Load the matching interface scripts after upgrading the package.
-- Route failed and cancelled jobs to DSM Log Center at error severity for email rules.
+Download the `.spk` under **Assets** and install it using **Package Center → Manual Install** in DSM 7.4 or later. Use a separate test drive when trying deletion or file system repair.
 
-Install the `.spk` using **Package Center → Manual Install**.
+### New in RC5
+
+- **Usage** and **Free Space** follow **USB write**. The table shows live usage in percent and available space in MB, GB or TB for each job's destination partition.
+- Manual and scheduled backups issue a warning when usage exceeds 90% after copying and any optional repair. The check uses the unrounded value. Exactly 90% is fine.
+- The app reports **Succeeded with warning**, notifies DSM administrators and records the warning in the logs. If a repair tool is also missing, the message includes both reasons.
+
+RC5 includes the previous test builds' per-share progress, USB transfer rates, optional deletion before copying, forced sync, optional offline repair with detailed logs and update checks for stable releases only.
+
+**Upgrading from RC3** — To enable detailed repair logs for older jobs with USB checks enabled, open **Actions → Edit**, confirm with your DSM password over HTTPS and save once. Existing schedules are preserved.

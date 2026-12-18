@@ -29,15 +29,24 @@ if [[ "$mode" == scheduled || "$mode" == checked || "$mode" == web ]]; then
 fi
 [[ "$mode" == worker ]] || exit 1
 check_skipped=0
+space_warning=
 
 finish() {
-    local code=$1 result=${2:-error}
+    local code=$1 result=${2:-error} warning='' message='' notification
     trap - INT TERM
     if (( code == 0 )); then
         result=success
-        if (( check_skipped )); then result=warning; fi
+        if (( check_skipped )); then
+            warning=check
+            message=' USB check and repair skipped because a required tool is unavailable.'
+        fi
+        if [[ -n "$space_warning" ]]; then
+            if (( check_skipped )); then warning=both; else warning=space; fi
+            message+=" $space_warning"
+        fi
+        if [[ -n "$warning" ]]; then result=warning; fi
     fi
-    if ! write_status "$result"; then
+    if ! write_status "$result" "$warning"; then
         printf '%s\n' 'Could not save status.' >&2
         if (( code == 0 )); then code=1 result=error; fi
     fi
@@ -45,7 +54,7 @@ finish() {
     exec 6>&-
     if [[ "$result" == warning ]]; then
         /usr/syno/bin/synologset1 sys warn 0x11100000 \
-            "SynoSimpleUSBMirror WARNING: Backup completed ($NAME). USB check and repair skipped because a required tool is unavailable." ||
+            "SynoSimpleUSBMirror WARNING: Backup completed ($NAME).$message" ||
             echo 'Could not write the DSM warning.' >&2
     fi
     if (( code != 0 )); then
@@ -55,8 +64,13 @@ finish() {
             "SynoSimpleUSBMirror ERROR: $reason (${NAME:-$id}, Exit $code)" ||
             printf '%s\n' 'Could not write the DSM error log entry.' >&2
     elif [[ -x /usr/syno/bin/synodsmnotify ]]; then
+        notification=$result
+        case "$warning" in
+            space) notification=space_warning ;;
+            both) notification=combined_warning ;;
+        esac
         /usr/syno/bin/synodsmnotify -c "$APP_ID" '@administrators' \
-            'synosimpleusbmirror:notification:title' "synosimpleusbmirror:notification:$result" ||
+            'synosimpleusbmirror:notification:title' "synosimpleusbmirror:notification:$notification" ||
             printf '%s\n' 'Could not send the DSM notification.'
     fi
     exit "$code"
@@ -96,8 +110,26 @@ read_check_result() {
     return 1
 }
 
+usb_log_writable() {
+    local first
+    [[ -f "$USB_LOG_PATH" && -w "$USB_LOG_PATH" && ! -L "$USB_LOG_PATH" && ! -L "${USB_LOG_PATH%/*}" ]] &&
+        IFS= read -r first < "$USB_LOG_PATH" && [[ "$first" == "Start: $stamp" ]]
+}
+
+check_space() {
+    if ! read_usb_space "$DRIVE" "$USB_MOUNT_ID"; then
+        echo 'USB space information unavailable.'
+    elif [[ "$USB_OVER_90" == true ]]; then
+        space_warning="USB usage exceeds 90% ($USB_USAGE used)."
+        printf 'WARNING — %s\n' "$space_warning"
+        if ! usb_log_writable || ! printf 'WARNING — %s\n' "$space_warning" >> "$USB_LOG_PATH"; then
+            echo 'Could not append the space warning to the USB log.'
+        fi
+    fi
+}
+
 check_after_copy() {
-    local offset code first
+    local offset code
     write_status checking || return 1
     offset=$(stat -Lc '%s' "$JOB/last.log") || return 1
     echo 'USB file system check and repair requested.'
@@ -113,9 +145,7 @@ check_after_copy() {
         }
     # The USB log had to be closed for the offline check. Replay just this
     # section from the NAS after verifying the original log is still writable.
-    if [[ -f "$USB_LOG_PATH" && -w "$USB_LOG_PATH" && ! -L "$USB_LOG_PATH" && ! -L "${USB_LOG_PATH%/*}" ]] &&
-        IFS= read -r first < "$USB_LOG_PATH" && [[ "$first" == "Start: $stamp" ]] &&
-        tail -c "+$((offset + 1))" "$JOB/last.log" >> "$USB_LOG_PATH"; then
+    if usb_log_writable && tail -c "+$((offset + 1))" "$JOB/last.log" >> "$USB_LOG_PATH"; then
         return "$code"
     fi
     echo 'USB log unavailable. The check output is in the NAS job log.'
@@ -180,6 +210,8 @@ if (( result == 0 && CHECK_USB == 1 )); then
     write_status finalizing || finish 1
 fi
 if (( result == 0 )); then
+    # Measure after any offline repair, then flush the warning with the marker.
+    check_space
     if [[ -f ".drvky-mirror-$KEY" && ! -L ".drvky-mirror-$KEY" ]] &&
         write_usb_finish "$KEY" && usb_valid "$DRIVE" && [[ "$DRIVE" -ef . ]]; then
         echo 'Backup finished successfully. Pending writes and the completion marker were flushed.'

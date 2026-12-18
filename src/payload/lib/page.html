@@ -31,14 +31,16 @@ th,td{padding:9px 10px;border-bottom:1px solid #dde4ee}
 td.job-name{overflow-wrap:anywhere;min-width:96px}
 .timestamp{white-space:nowrap;font-variant-numeric:tabular-nums}
 .drive-status time{display:block;margin-top:3px}
-.speed{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.speed,.capacity{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.capacity[data-high=true]{color:#865000;font-weight:600}
 th:last-child,td.actions{text-align:right;width:1%}
 .actions-toggle{white-space:nowrap}
 .actions-toggle::after{content:"";display:inline-block;margin-left:8px;border:4px solid transparent;border-top-color:currentColor;transform:translateY(2px)}
 .actions-menu{position:fixed;z-index:2;min-width:144px;max-height:calc(100vh - 12px);overflow:auto;padding:4px;background:white;border:1px solid #d5deeb;border-radius:4px;box-shadow:0 4px 12px #2530442b}
 .actions-menu button{display:block;width:100%;background:transparent;border:0;text-align:left;padding:7px 10px}
 .actions-menu button:hover:enabled,.actions-menu button:focus-visible{background:#edf4fb}
-@media(max-width:1090px){th,td{padding:8px 7px}.timestamp{white-space:normal}}
+@media(max-width:1280px){th,td{padding:8px 7px}.timestamp{white-space:normal;display:inline-block;min-width:10ch}}
+@media(max-width:1050px){main{padding:12px}th,td{padding:8px 5px}table{font-size:13px}}
 [data-state=running]{color:#1663a5;white-space:nowrap}[data-state=error],[data-state=interrupted],#feedback[data-error=true]{color:#a52527}
 [data-state=success]{color:#13734c}
 [data-state=warning]{color:#865000;font-weight:600;min-width:155px}
@@ -71,6 +73,8 @@ fieldset label{display:block;font-weight:400;padding:3px}
 <div class="table"><table><thead><tr><th>Job</th><th>Status</th><th>USB drive</th>
 <th class="speed" title="All reads on the USB drive">USB read<br><small>MB/s</small></th>
 <th class="speed" title="All writes on the USB drive">USB write<br><small>MB/s</small></th>
+<th class="capacity" title="Percentage of usable space in use on the USB destination">Usage</th>
+<th class="capacity" title="Available space on the USB destination in MB, GB or TB">Free Space</th>
 <th>Last started</th><th>Last successful completion</th><th>Actions</th></tr></thead><tbody id="jobs"></tbody></table></div>
 <div id="actions-menu" class="actions-menu" role="group" aria-label="Job actions" hidden></div>
 <details id="share-overview">

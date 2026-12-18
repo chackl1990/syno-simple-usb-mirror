@@ -145,6 +145,15 @@ function usbRates(job) {
   });
 }
 
+function formatFreeSpace(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  if (bytes === 0) return '0 MB';
+  if (bytes < 1e6) return '<1 MB';
+  if (bytes < 1e9) return (bytes / 1e6).toFixed(1) + ' MB';
+  if (bytes < 1e12) return (bytes / 1e9).toFixed(1) + ' GB';
+  return (bytes / 1e12).toFixed(2) + ' TB';
+}
+
 function render(jobs) {
   const next = JSON.stringify(jobs);
   if (next === signature) return;
@@ -152,14 +161,15 @@ function render(jobs) {
   $('counts').textContent = jobs.filter((job) => activeStates.includes(job.status) && job.status !== 'waiting').length +
     ' running · ' + jobs.filter((job) => job.status === 'waiting').length + ' queued';
   const body = $('jobs');
+  const columns = body.closest('table').tHead.rows[0].cells.length;
   const previous = new Map(Array.from(body.rows, (row) => [row.dataset.jobId, row]));
   for (const [index, job] of jobs.entries()) {
     let row = previous.get(job.id);
     if (!row) {
       row = body.insertRow(index);
       row.dataset.jobId = job.id;
-      for (let column = 0; column < 8; column++) row.insertCell();
-      const actions = row.cells[7];
+      for (let column = 0; column < columns; column++) row.insertCell();
+      const actions = row.cells[columns - 1];
       actions.className = 'actions';
       const trigger = actions.appendChild(document.createElement('button'));
       trigger.type = 'button';
@@ -171,14 +181,17 @@ function render(jobs) {
       body.insertBefore(row, body.rows[index]);
     }
     previous.delete(job.id);
-    const [name, state, drive, read, write, started, success, actions] = row.cells;
+    const [name, state, drive, read, write, usage, free, started, success, actions] = row.cells;
     name.className = 'job-name';
     name.textContent = job.name;
     state.textContent = labels[job.status] || job.status;
     if (job.status === 'warning') {
-      const reason = document.createElement('small');
-      reason.textContent = 'USB check and repair skipped. Required tool unavailable.';
-      state.appendChild(reason);
+      if (job.warning === 'space' || job.warning === 'both') {
+        state.appendChild(document.createElement('small')).textContent = 'USB usage exceeded 90% at backup completion.';
+      }
+      if (job.warning !== 'space') {
+        state.appendChild(document.createElement('small')).textContent = 'USB check and repair skipped. Required tool unavailable.';
+      }
     }
     if (job.status === 'running' && job.currentSource && job.totalSources) {
       state.textContent += ` (${job.currentSource}/${job.totalSources})`;
@@ -194,6 +207,10 @@ function render(jobs) {
     }
     read.className = write.className = 'speed';
     [read.textContent, write.textContent] = usbRates(job);
+    usage.className = free.className = 'capacity';
+    usage.textContent = job.usbSpace?.usage ?? '—';
+    usage.dataset.high = Boolean(job.usbSpace?.over90);
+    free.textContent = formatFreeSpace(job.usbSpace?.freeBytes);
     started.replaceChildren(job.lastStarted ? timestamp(job.lastStarted) : '—');
     success.replaceChildren(job.lastSuccess ? timestamp(job.lastSuccess) : '—');
     const trigger = actions.firstElementChild;
@@ -212,7 +229,7 @@ function render(jobs) {
   }
   if (!jobs.length) {
     const cell = body.insertRow().insertCell();
-    cell.colSpan = 8;
+    cell.colSpan = columns;
     cell.textContent = 'No backup jobs yet.';
   }
   if (openActionMenu) {

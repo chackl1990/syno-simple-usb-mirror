@@ -2,4 +2,6 @@
 title="SynoSimpleUSBMirror"
 success="The USB backup completed successfully."
 warning="Sicherung mit Warnung abgeschlossen. Die USB-Prüfung und Reparatur wurden übersprungen, weil ein erforderliches Werkzeug fehlt. Details stehen im Protokoll."
+space_warning="Sicherung abgeschlossen. Das USB-Ziel ist zu mehr als 90 % belegt. Bitte Speicherplatz freigeben."
+combined_warning="Sicherung abgeschlossen. Das USB-Ziel ist zu mehr als 90 % belegt. Prüfung und Reparatur wurden wegen eines fehlenden Werkzeugs übersprungen."
 error="The USB backup ended with errors. Open SynoSimpleUSBMirror and review the log."

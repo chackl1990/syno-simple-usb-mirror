@@ -119,6 +119,24 @@ take_drive() {
     exec 8>>"$STATE/locks/usb-$device.lock" && flock "${2:--x}" 8
 }
 
+read_usb_space() {
+    local stats used free mounted total tenths
+    # POSIX df reports KiB. Ignore its rounded Use% and any blocks reserved for root.
+    stats=$(df -Pk "$1" 2>/dev/null) || return 1
+    read -r _ _ used free _ mounted <<< "${stats##*$'\n'}"
+    [[ "$mounted" == "$1" && "$used" =~ ^[0-9]+$ && "$free" =~ ^-?[0-9]+$ ]] || return 1
+    usb_valid "$1" && [[ "$USB_MOUNT_ID" == "$2" ]] || return 1
+    if (( free < 0 )); then free=0; fi
+    total=$((used + free))
+    (( total > 0 )) || return 1
+    USB_FREE_BYTES=$((free * 1024))
+    USB_OVER_90=false
+    if (( used > 9 * free )); then USB_OVER_90=true; fi
+    tenths=$(((used * 1000 + total / 2) / total))
+    printf -v USB_USAGE '%d.%d%%' "$((tenths / 10))" "$((tenths % 10))"
+    if [[ "$USB_OVER_90" == true && "$tenths" == 900 ]]; then USB_USAGE='>90%'; fi
+}
+
 open_usb_log() {
     local stamp="$1" key="$2" log_dir=".mirror-log-$2"
     [[ "$stamp" =~ ^[0-9]{4}(-[0-9]{2}){5}$ ]] || return 1
@@ -189,12 +207,14 @@ job_text() {
 load_status() {
     local first_line start_pattern='^\[([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2})\] '
     local -a lines
-    RUN_STATUS=never RUN_UPDATED= LAST_STARTED= LAST_SUCCESS=
-    mapfile -tn 4 lines 2>/dev/null < "$JOB/status" || return 0
+    RUN_STATUS=never RUN_UPDATED='' LAST_STARTED='' LAST_SUCCESS='' RUN_WARNING=''
+    mapfile -tn 5 lines 2>/dev/null < "$JOB/status" || return 0
     RUN_STATUS=${lines[0]:-never}
     RUN_UPDATED=${lines[1]:-}
     LAST_STARTED=${lines[2]:-}
     LAST_SUCCESS=${lines[3]:-}
+    # A warning saved by RC4 always meant the checker was unavailable.
+    if [[ "$RUN_STATUS" == warning ]]; then RUN_WARNING=${lines[4]:-check}; fi
     if (( ${#lines[@]} == 2 )); then
         # Older versions recorded the latest phase and logged the start internally.
         if [[ "$RUN_STATUS" == success ]]; then LAST_SUCCESS=$RUN_UPDATED; fi
@@ -206,13 +226,15 @@ load_status() {
 }
 
 write_status() {
-    local temporary now RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS
+    local temporary now RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS RUN_WARNING
     load_status
     now=$(date '+%Y-%m-%d %H:%M:%S') || return 1
     if [[ "${2:-}" == start ]]; then LAST_STARTED=$now; fi
     if [[ "$1" == success || "$1" == warning ]]; then LAST_SUCCESS=$now; fi
+    RUN_WARNING=
+    if [[ "$1" == warning ]]; then RUN_WARNING=$2; fi
     temporary=$(mktemp "$JOB/status.XXXXXX") || return 1
-    if printf '%s\n' "$1" "$now" "$LAST_STARTED" "$LAST_SUCCESS" > "$temporary" &&
+    if printf '%s\n' "$1" "$now" "$LAST_STARTED" "$LAST_SUCCESS" "$RUN_WARNING" > "$temporary" &&
        mv -f -- "$temporary" "$JOB/status"; then
         return 0
     fi

@@ -61,6 +61,67 @@ Each selected share is mirrored into a folder with the same name at the root of 
 
 Deleting a job keeps its USB files. During uninstall, selecting **Delete app settings** removes jobs and local logs from the NAS. USB data is kept.
 
+### Interrupted transfers and cleanup
+
+For a regular file, rsync normally writes a hidden temporary file in the destination directory. For example, it might write `.Backup.bin.tqAwYm` next to `Backup.bin`. It renames the temporary file when that transfer finishes. The previous complete copy usually remains in place until the rename. **Actions → Cancel** normally lets rsync remove the temporary file. Completed replacements and deletions are permanent.
+
+A USB disconnect, power loss or abrupt process termination can leave a temporary file behind. A file name alone cannot establish that a file is incomplete. An unsafe disconnect may also damage the file system, including files that already have their final names. Preserve any important readable files and check the drive before using it again. Avoid deleting hidden files by pattern.
+
+Reconnect **the same drive** and run the job again with the affected share selected. If the file needs to be transferred, rsync starts a fresh copy. The next successful deletion pass removes destination-only temporary files inside the mirror, just like any other file absent from the source. The log may show `*deleting  .Backup.bin.tqAwYm`. Excluded paths, files outside the selected shares and files with matching source names are outside this cleanup. There is no separate scan for partial files.
+
+By default, the new copy needs enough room **before** cleanup can run. If that share's copy fails, its deletion pass is skipped. Pre-releases with **Delete obsolete files before copying each share** enabled perform cleanup first. Earlier deletions remain in effect even if the transfer is interrupted.
+
+### rsync reference for administrators and developers
+
+[`src/payload/bin/mirror-backup`](src/payload/bin/mirror-backup) runs local rsync under the DSM package account, once per pass per selected share. It changes into the verified destination directory `<USB mount>/<share-name>/`. The source's trailing slash copies its contents into `./`. The following excerpts assume that working directory and omit the surrounding safety checks. **Running a deletion pass in the wrong directory can erase unrelated files.**
+
+```bash
+RSYNC_OPTIONS=(
+    -rlt
+    --no-inc-recursive
+    --modify-window=2
+    --no-perms
+    --no-owner
+    --no-group
+    --omit-dir-times
+    --exclude='@eaDir/'
+    --8-bit-output
+    --itemize-changes
+    --human-readable
+    --stats
+)
+
+# Default, pass 1
+rsync "${RSYNC_OPTIONS[@]}" -- "$source/" ./
+
+# Default, pass 2, only after pass 1 and revalidation succeed
+rsync "${RSYNC_OPTIONS[@]}" --delete-after -- "$source/" ./
+```
+
+Between passes the script rechecks the USB mount, key file, destination directory and source identity (device and inode). The second pass is a full synchronization and can also transfer new changes. It deletes obsolete files at the end of that share's transfer. The whole job is neither a snapshot nor a transaction.
+
+In pre-releases with the optional delete-before setting enabled, a **single** command replaces both passes for each share. The default is off.
+
+```bash
+rsync "${RSYNC_OPTIONS[@]}" --delete-before -- "$source/" ./
+```
+
+| Option | Effect |
+| --- | --- |
+| `-rlt` | Recurse through directories, recreate symbolic links as links and preserve modification times where supported. |
+| `--no-inc-recursive` | Build the full file list for this share before transferring files. Large shares can require more memory. |
+| `--modify-window=2` | Treat modification times up to two seconds apart as equal. |
+| `--no-perms`, `--no-owner`, `--no-group` | Leave permission, owner and group handling to the destination and its mount settings. |
+| `--omit-dir-times` | Skip preserving directory timestamps. |
+| `--exclude='@eaDir/'` | Skip Synology metadata directories named `@eaDir` at any depth and protect them from deletion. |
+| `--8-bit-output` | Keep high-bit filename bytes readable in the log. |
+| `--itemize-changes` | List individual changes and deletions. |
+| `--human-readable`, `--stats` | Format sizes for reading and report transfer statistics for each pass. |
+| `--delete-after`, `--delete-before` | Remove destination-only entries after or before copying, within this share only. |
+| `--` | End option parsing before the source and destination paths. |
+
+The default quick check compares size and modification time. The app does not request `--checksum`, so same-size changes within the timestamp tolerance may go undetected. A successful run does not prove that every existing file matches the source byte for byte. Neither `--inplace` nor `--partial` is used. The app requests no ACL or extended attribute preservation and keeps no version history.
+
 ## Email on failure
 
 Failed and cancelled jobs write an error to DSM Log Center. Set the email recipient in **Control Panel → Notification → Email**, then add a keyword rule for `SynoSimpleUSBMirror ERROR:` under **Log Center → Notifications**. Successful jobs use DSM desktop notifications.

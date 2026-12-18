@@ -28,18 +28,27 @@ if [[ "$mode" == scheduled || "$mode" == checked || "$mode" == web ]]; then
     exit "$?"
 fi
 [[ "$mode" == worker ]] || exit 1
+check_skipped=0
 
 finish() {
     local code=$1 result=${2:-error}
     trap - INT TERM
-    if (( code == 0 )); then result=success; fi
+    if (( code == 0 )); then
+        result=success
+        if (( check_skipped )); then result=warning; fi
+    fi
     if ! write_status "$result"; then
         printf '%s\n' 'Could not save status.' >&2
         if (( code == 0 )); then code=1 result=error; fi
     fi
     rm -f -- "$JOB/worker"
     exec 6>&-
-    if [[ "$result" != success ]]; then
+    if [[ "$result" == warning ]]; then
+        /usr/syno/bin/synologset1 sys warn 0x11100000 \
+            "SynoSimpleUSBMirror WARNING: Backup completed ($NAME). USB check and repair skipped because a required tool is unavailable." ||
+            echo 'Could not write the DSM warning.' >&2
+    fi
+    if (( code != 0 )); then
         local reason="Backup failed"
         if [[ "$result" == cancelled ]]; then reason="Backup cancelled"; fi
         /usr/syno/bin/synologset1 sys err 0x11100000 \
@@ -65,21 +74,52 @@ abort_run() {
     finish 130 cancelled
 }
 
+read_check_result() {
+    local line
+    while IFS= read -r line <&3; do
+        case "$line" in
+            'LOG '*) printf '%s\n' "${line#LOG }" ;;
+            'DONE 0') return 0 ;;
+            'DONE 69') check_skipped=1; return 0 ;;
+            'DONE '*) return 1 ;;
+            # RC3 tasks still pin the original helper and send a single summary.
+            '0 '*) printf '%s\n' "${line#0 }"; return 0 ;;
+            '1 Missing DSM tool: '*|'1 No safe automatic repair for '*)
+                printf 'WARNING — USB check and repair skipped. %s\n' "${line#1 }"
+                check_skipped=1
+                return 0 ;;
+            '1 '*) printf '%s\n' "${line#1 }"; return 1 ;;
+            *) echo 'Unexpected response from the DSM check task.'; return 1 ;;
+        esac
+    done
+    echo 'Lost contact with the DSM check task.'
+    return 1
+}
+
 check_after_copy() {
-    local code message
+    local offset code first
     write_status checking || return 1
-    echo 'Checking the USB file system and repairing errors…'
+    offset=$(stat -Lc '%s' "$JOB/last.log") || return 1
+    echo 'USB file system check and repair requested.'
     # Release the mount, but keep the job, drive and lifecycle locks until completion.
     cd -- "$JOB" || return 1
     printf '%s %s\n' "$DRIVE_MOUNT_ID" "$KEY" >&4 || return 1
-    read -r code message <&3 || { echo 'Lost contact with the DSM check task.'; return 1; }
-    printf '%s\n' "$message"
-    [[ "$code" == 0 ]] || return 1
+    read_check_result
+    code=$?
     usb_valid "$DRIVE" && [[ "$USB_DEVICE" == "$DRIVE_DEVICE" && "$USB_SOURCE" == "$DRIVE_SOURCE" ]] &&
-        cd -- "$DRIVE" && [[ "$DRIVE" -ef . ]] || {
+        cd -- "$DRIVE" && [[ "$DRIVE" -ef . && -f ".drvky-mirror-$KEY" && ! -L ".drvky-mirror-$KEY" ]] || {
             echo 'The original USB partition was not restored.'
             return 1
         }
+    # The USB log had to be closed for the offline check. Replay just this
+    # section from the NAS after verifying the original log is still writable.
+    if [[ -f "$USB_LOG_PATH" && -w "$USB_LOG_PATH" && ! -L "$USB_LOG_PATH" && ! -L "${USB_LOG_PATH%/*}" ]] &&
+        IFS= read -r first < "$USB_LOG_PATH" && [[ "$first" == "Start: $stamp" ]] &&
+        tail -c "+$((offset + 1))" "$JOB/last.log" >> "$USB_LOG_PATH"; then
+        return "$code"
+    fi
+    echo 'USB log unavailable. The check output is in the NAS job log.'
+    return "$code"
 }
 
 trap abort_run INT TERM

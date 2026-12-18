@@ -26,9 +26,11 @@ const DsmSchedule = (() => {
     return answer.data;
   }
 
-  const checkHash = 'e5801272dc60feaddaf9d95f780cd607b0114e38cd214829105187702f1d1d6a';
+  // Keep the RC3 helper intact for tasks whose administrator approved that digest.
+  const legacyHash = 'e5801272dc60feaddaf9d95f780cd607b0114e38cd214829105187702f1d1d6a';
+  const checkHash = '0d14618d308e4ad377b702a56516d0fde5e1dec087f6eb010020910d92e90e90';
 
-  function scriptFor(id, key = '') {
+  function scriptFor(id, key = '', legacy = false) {
     if (!/^[a-z0-9]{32}$/.test(id)) throw new Error('Invalid backup job.');
     if (key) {
       if (!/^[a-z0-9]{32}$/.test(key)) throw new Error('Invalid USB key.');
@@ -36,9 +38,10 @@ const DsmSchedule = (() => {
       return [
         'export PATH=/usr/bin:/bin:/usr/sbin:/sbin',
         'unset BASH_ENV ENV',
-        'payload=$(cat /var/packages/synosimpleusbmirror/target/lib/check-usb.sh) || exit 1',
+        'payload=$(cat /var/packages/synosimpleusbmirror/target/lib/' +
+          (legacy ? 'check-usb.sh' : 'check-usb-v2.sh') + ') || exit 1',
         'digest=$(printf %s "$payload" | sha256sum) || exit 1',
-        '[ "${digest%% *}" = "' + checkHash + '" ] || exit 1',
+        '[ "${digest%% *}" = "' + (legacy ? legacyHash : checkHash) + '" ] || exit 1',
         'exec /bin/bash -p -c "$payload" usb-check ' + id + ' ' + key,
       ].join('\n');
     }
@@ -75,7 +78,7 @@ const DsmSchedule = (() => {
             candidate.name.startsWith('USBMirror ' + job.id.slice(0, 12) + ' '));
         const action = typeof candidate.action === 'string' ? candidate.action : '';
         const possibleMirror = !action || action.includes('/synosimpleusbmirror/target/bin/run-backup') ||
-          action.includes('/synosimpleusbmirror/target/lib/check-usb.sh');
+          action.includes('/synosimpleusbmirror/target/lib/check-usb');
         if (!nameMatches && !possibleMirror) continue;
         if (candidate.type !== 'script' || candidate.real_owner !== 'root' ||
             !/^\d+$/.test(String(candidate.id))) {
@@ -86,9 +89,10 @@ const DsmSchedule = (() => {
         const extra = parse(task?.extra);
         const script = normalizeScript(extra?.script);
         const checkKey = / usb-check [a-z0-9]{32} ([a-z0-9]{32})$/.exec(script)?.[1] || '';
+        const legacyCheck = Boolean(checkKey && script === scriptFor(job.id, checkKey, true));
         if (String(task?.id) === String(candidate.id) && task.real_owner === 'root' &&
-            script === (checkKey ? scriptFor(job.id, checkKey) : command)) {
-          matches.push({ ...task, extra, checkKey });
+            (legacyCheck || script === (checkKey ? scriptFor(job.id, checkKey) : command))) {
+          matches.push({ ...task, extra, checkKey, legacyCheck });
         } else if (nameMatches) {
           conflict = true;
         }
@@ -174,7 +178,7 @@ const DsmSchedule = (() => {
       SynoConfirmPWToken: auth.SynoConfirmPWToken,
     });
     const saved = await find(job);
-    if (!saved || saved.checkKey !== checkKey || formValues(saved).enabled !== enabled) {
+    if (!saved || saved.legacyCheck || saved.checkKey !== checkKey || formValues(saved).enabled !== enabled) {
       throw new Error('DSM did not confirm the requested task. Check Task Scheduler.');
     }
     return saved;
@@ -182,7 +186,7 @@ const DsmSchedule = (() => {
 
   async function setCheck(job, key, password) {
     const task = await find(job);
-    if ((task?.checkKey || '') === key) return;
+    if (!task?.legacyCheck && (task?.checkKey || '') === key) return;
     // Keep an existing schedule intact. A new task runs only on demand.
     const plan = task ? parse(task.schedule) : {
       date_type: 0, repeat_date: 1001, week_day: weekdays.join(','), hour: 2, minute: 0,

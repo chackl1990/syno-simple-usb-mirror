@@ -6,10 +6,12 @@ const labels = {
   never: 'Ready', waiting: 'Queued', running: 'Running',
   cancelling: 'Cancelling', finalizing: 'Flushing writes', checking: 'Checking USB',
   cancelled: 'Cancelled', interrupted: 'Interrupted', success: 'Succeeded', error: 'Failed',
+  warning: 'Succeeded with warning',
 };
 const activeStates = ['waiting', 'running', 'cancelling', 'finalizing', 'checking'];
 let editId = '';
 let originalCheckKey = '';
+let legacyCheck = false;
 let savingJob = false;
 let markerId = '';
 let logId = '';
@@ -173,6 +175,11 @@ function render(jobs) {
     name.className = 'job-name';
     name.textContent = job.name;
     state.textContent = labels[job.status] || job.status;
+    if (job.status === 'warning') {
+      const reason = document.createElement('small');
+      reason.textContent = 'USB check and repair skipped. Required tool unavailable.';
+      state.appendChild(reason);
+    }
     if (job.status === 'running' && job.currentSource && job.totalSources) {
       state.textContent += ` (${job.currentSource}/${job.totalSources})`;
     }
@@ -300,8 +307,9 @@ async function showLog(job) {
 
 function updateCheckFields() {
   const enabled = $('check-usb').checked;
-  const changed = (enabled ? $('key').value : '') !== originalCheckKey;
+  const changed = legacyCheck || (enabled ? $('key').value : '') !== originalCheckKey;
   $('check-info').hidden = !enabled;
+  $('check-upgrade').hidden = !enabled || !legacyCheck;
   $('check-auth').hidden = !changed || window.location.protocol !== 'https:';
   $('check-password').required = !$('check-auth').hidden;
   if (!changed) $('check-password').value = '';
@@ -319,13 +327,15 @@ async function edit(id = '') {
     id ? request('edit', id) : request('key'),
     request('choices'),
   ]);
+  const [name, key, ...selected] = id ? values.trimEnd().split('\n') : ['', values.trim()];
+  const options = selected[0]?.startsWith('options=') ? selected.shift().slice(8).split(',') : [];
+  const task = options[1] === '1' ? await DsmSchedule.find({ id }) : null;
   if ($('editor').open) return;
   editId = id;
-  const [name, key, ...selected] = id ? values.trimEnd().split('\n') : ['', values.trim()];
+  legacyCheck = Boolean(task?.legacyCheck);
   $('edit-title').textContent = id ? 'Edit backup' : 'Create backup';
   $('name').value = name;
   $('key').value = key;
-  const options = selected[0]?.startsWith('options=') ? selected.shift().slice(8).split(',') : [];
   $('delete-first').checked = options[0] === '1';
   $('check-usb').checked = options[1] === '1';
   originalCheckKey = $('check-usb').checked ? key : '';

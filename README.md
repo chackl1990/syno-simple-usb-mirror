@@ -60,9 +60,13 @@ Both options are off by default, including for jobs created with earlier version
 
 To change the repair setting, open DSM over HTTPS and confirm the task change with your DSM password. The app preserves an existing schedule or creates a disabled task for manual runs. Use **Actions → Run** for an immediate backup. To stop scheduled runs while keeping manual checks, clear **Enable schedule**. Copying continues under the restricted package account. DSM runs the offline check with administrator privileges.
 
-The check temporarily unmounts only the target partition. It requires a native exFAT, FAT or ext2/3/4 mount and the corresponding DSM tool (`fsck.exfat`, `fsck.fat`/`fsck.vfat` or `e2fsck`). Close files and stop other users of that partition before the backup. The app refuses to force an unmount. It skips repairs on unsupported mounts, including NTFS and FUSE. For NTFS, use Windows to check the drive.
+The app looks for the appropriate DSM tool for native exFAT (`fsck.exfat`), FAT (`fsck.fat` or `fsck.vfat`) and ext2/3/4 (`e2fsck` or the matching `fsck.ext*`). **If a required tool is unavailable, the drive stays mounted and a successful backup is marked Succeeded with warning.** The app also warns when there is no supported checker for the mount, including NTFS and FUSE. For NTFS, use Windows to check the drive.
 
-The job reports a failure if the requested check cannot run, repair fails or the drive cannot be remounted. See **Actions → Log** for details. If errors remain, the app attempts a read-only remount. Check **External Devices** in DSM before using the drive again.
+When the tool is available, the app temporarily unmounts only the target partition. Close open files before the backup. A busy partition, safety check failure, failed repair or failed remount still causes the job to fail. If errors remain, the app attempts a read-only remount. Check **External Devices** in DSM before using the drive again.
+
+**Actions → Log** shows the reason for a skipped check or the checker's output, diagnostics and exit code. The app appends this section to the USB log when the original drive is writable again. The NAS job log remains available if the drive cannot be remounted.
+
+**Upgrading from RC3** — Existing tasks continue with their approved checker and its summary log. To enable detailed logs, open **Actions → Edit**, confirm with your DSM password and save each backup with USB checks enabled. The existing schedule is preserved.
 
 ## Email on failure
 

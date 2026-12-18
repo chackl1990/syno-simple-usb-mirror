@@ -210,7 +210,7 @@ write_status() {
     load_status
     now=$(date '+%Y-%m-%d %H:%M:%S') || return 1
     if [[ "${2:-}" == start ]]; then LAST_STARTED=$now; fi
-    if [[ "$1" == success ]]; then LAST_SUCCESS=$now; fi
+    if [[ "$1" == success || "$1" == warning ]]; then LAST_SUCCESS=$now; fi
     temporary=$(mktemp "$JOB/status.XXXXXX") || return 1
     if printf '%s\n' "$1" "$now" "$LAST_STARTED" "$LAST_SUCCESS" > "$temporary" &&
        mv -f -- "$temporary" "$JOB/status"; then

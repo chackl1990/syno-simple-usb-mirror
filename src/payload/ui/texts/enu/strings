@@ -1,4 +1,5 @@
 [notification]
 title="SynoSimpleUSBMirror"
 success="The USB backup completed successfully."
+warning="Backup completed with a warning. USB check and repair were skipped because a required tool is unavailable. See the job log."
 error="The USB backup ended with errors. Open SynoSimpleUSBMirror and review the log."

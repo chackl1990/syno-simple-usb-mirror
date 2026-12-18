@@ -68,6 +68,9 @@ cp "$TEST_ROOT/previous" "$TEST_ROOT/mountinfo"
         exe(tool,'''
 [[ "${!#}" == "$TEST_ROOT/dev/test" ]] && ! grep -q ' 8:1 ' "$TEST_ROOT/mountinfo" || exit 8
 echo "${0##*/} $*" >> "$TEST_ROOT/checks"
+echo "Checking directory entries ($1)"
+echo 'Diagnostic from stderr' >&2
+echo 'DONE 0'
 if [[ "$TEST_CASE" == check-error ]]; then exit 4; fi
 if [[ "$TEST_CASE" == corrected && "$1" != -n ]]; then exit 1; fi
 if [[ "$TEST_CASE" == slow-check ]]; then sleep 1; fi
@@ -339,29 +342,53 @@ exit 0
     call('save',method='POST',arg=id2,body=checkjob)
     assert jobs()[id2]['checkUsb'] and call('edit',arg=id2).strip()==checkjob
     call('start',method='POST',arg=id2,code=409)
-    checked=pkg/'target/lib/check-usb.sh'
+    checked=pkg/'target/lib/check-usb-v2.sh'
+    legacy_check=pkg/'target/lib/check-usb.sh'
     checks=root/'checks'
-    def check_run(fs='ext4',case='',code=0):
+    def check_run(fs='ext4',case='',code=0,helper=checked,warning=False):
         mounts.write_text(entry.replace('ext4',fs))
         (root/'mounts').write_text(f'{node} {usb} {fs} rw,nosuid,nodev 0 0\n')
         checks.write_text('')
-        script(checked,id2,k2,TEST_CASE=case,code=code)
-        assert jobs()[id2]['status']==('success' if code==0 else 'error'),call('log',arg=id2)
+        script(helper,id2,k2,TEST_CASE=case,code=code)
+        expected='warning' if warning else 'success' if code==0 else 'error'
+        assert jobs()[id2]['status']==expected,call('log',arg=id2)
         return checks.read_text().splitlines()
+    def usb_log():
+        path=call('log',arg=id2).split('USB log: ')[1].splitlines()[0]
+        return Path(path).read_text()
+    check_run(helper=legacy_check)
+    assert 'USB ext4 check completed' in call('log',arg=id2)
+    # Use an absent command name so a checker on the test host cannot be used.
+    missing=mock/'check-missing'
+    missing.write_text(checked.read_text().replace('tool=fsck.exfat;', 'tool=fsck.exfat-unavailable;'))
+    missing.chmod(0o755)
+    finish2.write_text('prior result\n')
+    assert check_run('exfat',helper=missing,warning=True)==[]
+    assert 'fsck.exfat-unavailable' in call('log',arg=id2) and 'WARNING' in usb_log()
+    assert finish2.read_text()!='prior result\n' and history(id2)[1]==jobs()[id2]['updated']
+    assert (root/'system-log').read_text().splitlines()[-1].startswith('sys warn ')
+    assert (root/'notify').read_text().splitlines()[-1].endswith('notification:warning')
+    for helper in (legacy_check,checked):
+        assert check_run('ntfs',helper=helper,warning=True)==[]
+        assert 'WARNING' in call('log',arg=id2) and 'ntfs' in usb_log()
     for fs,command in [('ext4','e2fsck -f -p'),('exfat','fsck.exfat -a'),('vfat','fsck.fat -a')]:
         ops=check_run(fs,'corrected')
         assert ops[:2]==[f'umount {usb}',f'{command} {node}'],ops
         assert ops[-1]==f'mount -t {fs} -o rw,nosuid,nodev {node} {usb}',ops
-        assert 'USB '+fs+' check completed' in call('log',arg=id2)
+        for log in (call('log',arg=id2),usb_log()):
+            assert 'USB '+fs+' check completed' in log
+            assert 'Checking directory entries' in log and 'Diagnostic from stderr' in log
+            assert 'DONE 0' in log and 'exited with code 1' in log
+            if fs!='ext4': assert 'Checking directory entries (-n)' in log
+    print('OK: missing tools warn without unmounting, RC3 compatibility and detailed NAS/USB repair logs',flush=True)
     finish2.write_text('prior result\n')
     previous_success=history(id2)[1]
-    assert check_run('ntfs',code=1)==[]
-    assert 'No safe automatic repair' in call('log',arg=id2)
     assert check_run(case='fail',code=1)==[]
     assert check_run(case='flush-error',code=1)==[]
     assert check_run(case='busy',code=1)==[f'umount {usb}']
     assert 'busy' in call('log',arg=id2)
     assert ',ro ' in check_run(case='check-error',code=1)[-1]
+    assert 'Diagnostic from stderr' in call('log',arg=id2) and 'exit 4' in call('log',arg=id2)
     check_run(case='mount-error',code=1)
     assert 'Could not safely remount' in call('log',arg=id2)
     mounts.write_text(entry)

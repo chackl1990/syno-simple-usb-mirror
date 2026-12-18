@@ -11,7 +11,7 @@
       "allowStandalone": false,
       "allUsers": false,
       "texts": "texts",
-      "preloadTexts": ["notification:title", "notification:success", "notification:error"]
+      "preloadTexts": ["notification:title", "notification:success", "notification:warning", "notification:error"]
     },
     "SYNO.SDS.SynoSimpleUSBMirror.MainWindow": {
       "type": "lib",

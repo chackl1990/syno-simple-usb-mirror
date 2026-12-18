@@ -41,6 +41,8 @@ th:last-child,td.actions{text-align:right;width:1%}
 @media(max-width:1090px){th,td{padding:8px 7px}.timestamp{white-space:normal}}
 [data-state=running]{color:#1663a5;white-space:nowrap}[data-state=error],[data-state=interrupted],#feedback[data-error=true]{color:#a52527}
 [data-state=success]{color:#13734c}
+[data-state=warning]{color:#865000;font-weight:600;min-width:155px}
+[data-state=warning] small{display:block;color:inherit;font-weight:400;margin-top:3px}
 #feedback{min-height:20px;margin-top:8px}
 #counts{font-weight:600}
 #share-overview{margin-top:16px;border:1px solid #dce5f0;padding:10px 12px}
@@ -109,7 +111,8 @@ fieldset label{display:block;font-weight:400;padding:3px}
 <label><input id="delete-first" type="checkbox"> Delete obsolete files before copying each share</label>
 <p class="hint">Frees up USB space. Deletions cannot be undone if copying fails.</p>
 <label><input id="check-usb" type="checkbox"> Check and repair the USB file system after backup</label>
-<p class="hint" id="check-info" hidden>After a successful copy, DSM temporarily unmounts the target partition. Repair can change files. Requires a supported exFAT, FAT or ext2–4 tool and a DSM task, even for manual runs.</p>
+<p class="hint" id="check-info" hidden>After copying, DSM temporarily unmounts the partition for repair. Repair can change files. If a required tool is unavailable, the backup finishes with a warning and the drive stays mounted.</p>
+<p id="check-upgrade" hidden>Save with your DSM password to enable detailed repair logs for this existing task.</p>
 <label id="check-auth" hidden>DSM password to authorize the task change
 <input id="check-password" type="password" autocomplete="off"></label>
 <div class="dialog-actions"><button type="button" data-close="editor">Cancel</button><button class="primary">Save</button></div>

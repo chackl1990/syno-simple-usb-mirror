@@ -6,8 +6,6 @@ Mirror Synology shared folders to USB drives identified by a per-job key file. S
 
 Requires Synology DSM 7.4 or later and a DSM administrator account. The SPK is architecture-independent.
 
-## Install and run your first backup
-
 1. **Connect to DSM over HTTPS.** Open `https://<NAS-IP>:5001` and sign in with a DSM administrator account. Port `5001` is the default HTTPS port.
 
 2. **Install the SPK.** Download the `.spk` from [Releases](../../releases). In DSM, open **Package Center → Manual Install**, click **Browse**, and select the downloaded file. Review the package information and click **Apply**.

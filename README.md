@@ -65,4 +65,6 @@ python3 build.py
 
 The SPK is written to `dist/`. The tests use simulated DSM services. Test installation, USB access, and email delivery on DSM before deployment.
 
-On GitHub, push a tag matching the version in `src/spk/INFO`. Include the build suffix for a build-only release, for example `v1.3.5-0014`. The workflow tests and builds the package, then creates a draft GitHub release with the SPK and its SHA-256 checksum.
+To publish a build, push a new version tag matching `src/spk/INFO`. Use a suffix such as `-rc.5` for pre-releases (for example `1.3.5-0019-rc.5`). Tags without an `-alpha.N`, `-beta.N` or `-rc.N` suffix publish stable releases. A leading `v` and the DSM build number are optional. Local builds stay in `dist/`.
+
+GitHub Actions runs the tests, uploads the SPK directly to the release draft and verifies its SHA-256 checksum before publishing. It downloads the public asset and compares it byte for byte with the build. Only then does it remove older published pre-releases and their tags. Stable releases, drafts and unrelated tags are preserved.

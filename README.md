@@ -45,6 +45,8 @@ When you open the app, your browser checks GitHub once for the latest stable rel
 
 Use **Actions → Log** to follow progress or **Actions → Cancel** to stop a queued or running job. The table refreshes every five seconds while the app window is visible.
 
+The log fills the space below the job list and resizes with the DSM window. **Auto-scroll** starts on. Turn it off next to **Close** to read earlier entries while new ones arrive. Turn it back on to jump to the latest entry.
+
 | Column | What it shows |
 | --- | --- |
 | **Status** | The job state. **Running (2/5)** means the job is processing the second of five selected shares. |

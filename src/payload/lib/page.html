@@ -11,11 +11,13 @@
 <script src="assets/usbmirror.js?v=@PACKAGE_VERSION@" defer></script>
 <style>
 *{box-sizing:border-box}
+html,body,main{height:100%}
 body{margin:0;color:#253044;background:white;font:14px system-ui,sans-serif}
-main{padding:18px}
+main{padding:18px;display:flex;flex-direction:column}
+#overview{overflow:auto}
 header,.toolbar,.dialog-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 header{justify-content:space-between}
-header>div:first-child{flex:1 1 270px}
+header>div:first-child{flex:1 1 232px}
 h2,p{margin:0}
 h2{font-size:16px}
 .mirror-warning{display:flex;align-items:center;gap:6px;margin-top:4px;color:#865000;font-size:13px}
@@ -55,8 +57,21 @@ th:last-child,td.actions{text-align:right;width:1%}
 #share-list{margin:8px 0 0;padding-left:22px;max-height:160px;overflow:auto;overflow-wrap:anywhere}
 .permissions-guide{display:grid;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid #dce5f0}
 .permissions-guide textarea{width:100%;resize:vertical;font:12px ui-monospace,monospace;padding:8px;border:1px solid #aebdd0;background:#f5f7fb}
-#logbar{margin-top:16px;display:flex;justify-content:space-between;align-items:center}
-pre{margin:8px 0 0;background:#f5f7fb;padding:12px;border:1px solid #dce5f0;min-height:120px;max-height:46vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+pre{margin:8px 0 0;background:#f5f7fb;padding:12px;border:1px solid #dce5f0;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+#rights-output{min-height:120px;max-height:46vh}
+/* Fill the remaining DSM window and keep the log usable when the job list is tall. */
+#logpanel:not([hidden]){display:flex;flex-direction:column;flex:1 0 min(180px,40%);min-height:0}
+#logbar{margin-top:16px;display:flex;flex:none;justify-content:space-between;align-items:center;gap:12px}
+#logbar .toolbar{flex:none;flex-wrap:nowrap}
+#logtitle{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#log{flex:1;min-height:0}
+@media(max-height:500px){.table,#share-overview,#logbar{margin-top:8px}#log{padding:8px}}
+.auto-scroll{display:flex;align-items:center;gap:7px;white-space:nowrap;cursor:pointer;margin-right:6px}
+.auto-scroll input{appearance:none;cursor:pointer;width:32px;height:18px;margin:0;padding:2px;border-radius:12px;background:#687487}
+.auto-scroll input::before{content:"";display:block;width:14px;height:14px;border-radius:50%;background:white}
+.auto-scroll input:checked{background:#1675c5}
+.auto-scroll input:checked::before{transform:translateX(14px)}
+@media(forced-colors:active){.auto-scroll input{appearance:auto}.auto-scroll input::before{display:none}}
 dialog{color:inherit;border:1px solid #b9c9de;border-radius:6px;padding:18px;width:min(540px,95vw);max-height:90vh;overflow:auto}
 dialog::backdrop{background:#1b2c4962}
 #help-dialog{width:min(630px,95vw);padding:0}
@@ -84,6 +99,7 @@ fieldset label{display:block;font-weight:400;padding:3px}
 </head>
 <body>
 <main>
+<div id="overview">
 <header>
 <div>
 <p id="counts" aria-live="polite"></p>
@@ -120,7 +136,17 @@ Backups are unencrypted and have no version history.
 </details>
 </section>
 </details>
-<section id="logpanel" hidden><div id="logbar"><h2 id="logtitle">Log</h2><button id="closelog">Close</button></div><pre id="log" tabindex="0"></pre></section>
+</div>
+<section id="logpanel" aria-labelledby="logtitle" hidden>
+<div id="logbar">
+<h2 id="logtitle">Log</h2>
+<div class="toolbar">
+<label class="auto-scroll">Auto-scroll <input id="log-autoscroll" type="checkbox" role="switch" checked autocomplete="off"></label>
+<button id="closelog" type="button">Close</button>
+</div>
+</div>
+<pre id="log" tabindex="0"></pre>
+</section>
 </main>
 <dialog id="help-dialog" aria-labelledby="help-title">
 <div class="help-top"><h2 id="help-title">Backup help</h2><button type="button" data-close="help-dialog" autofocus>Close</button></div>
@@ -146,6 +172,7 @@ Backups are unencrypted and have no version history.
 <summary>Schedule, monitor or cancel a job</summary>
 <p>Use <strong>Actions → Schedule</strong> to select days and a start time in NAS time. Confirm with your DSM password. Connect the matching drive before the scheduled start.</p>
 <p><strong>Running (2/5)</strong> means the second of five shares is being processed. USB read and write rates include other activity on the disk. Jobs sharing a destination run one at a time.</p>
+<p>Open <strong>Actions → Log</strong> to follow the latest entries. Turn off <strong>Auto-scroll</strong> to read earlier lines while the log updates. Turn it back on to jump to the end.</p>
 <p><strong>Actions → Cancel</strong> stops a queued or running job. It cannot undo changes already made. Wait for flushing and repairs to finish before unplugging the drive.</p>
 </details>
 <details>

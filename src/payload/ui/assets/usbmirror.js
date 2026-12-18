@@ -307,21 +307,33 @@ async function deleteJob(job) {
   await change('delete', job.id);
 }
 
+const log = $('log');
+const autoScroll = $('log-autoscroll');
+
+function followLog() {
+  if (logId && autoScroll.checked) log.scrollTop = log.scrollHeight;
+}
+
+autoScroll.onchange = followLog;
+// The log also resizes when the table or permissions panel changes height.
+if (typeof ResizeObserver === 'function') new ResizeObserver(followLog).observe(log);
+else window.addEventListener('resize', followLog);
+
 async function refreshLog(id) {
   let text;
   try { text = (await request('log', id)).trimEnd() || 'No log yet.'; }
   catch (error) { text = error.message; }
-  if (logId === id && $('log').textContent !== text) {
-    const log = $('log');
-    const atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+  if (logId === id && log.textContent !== text) {
+    const position = log.scrollTop;
     log.textContent = text;
-    if (atBottom) log.scrollTop = log.scrollHeight;
+    log.scrollTop = autoScroll.checked ? log.scrollHeight : position;
   }
 }
 
 async function showLog(job) {
+  if (logId !== job.id) log.textContent = '';
   logId = job.id;
-  $('logtitle').textContent = 'Log · ' + job.name;
+  $('logtitle').textContent = $('logtitle').title = 'Log · ' + job.name;
   $('logpanel').hidden = false;
   await refreshLog(job.id);
 }

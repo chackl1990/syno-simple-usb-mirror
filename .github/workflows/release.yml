@@ -1,0 +1,37 @@
+name: Publish SPK
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+*'
+      - 'v[0-9]+.[0-9]+.[0-9]+*'
+
+concurrency:
+  group: publish-spk
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test release safeguards and application
+        run: |
+          python3 -B .github/test_release.py
+          for test in src/test-*.cjs; do node "$test"; done
+          # Older tests copy the checkout's modes. Match the executables in the SPK.
+          chmod +x src/payload/bin/* src/payload/ui/*.cgi src/spk/scripts/*
+          python3 src/test.py
+      - name: Build the tagged SPK
+        run: python3 build.py
+      - name: Attach, verify and retire older pre-releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/release.py

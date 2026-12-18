@@ -1,5 +1,5 @@
 package="synosimpleusbmirror"
-version="1.3.5-0023"
+version="1.3.6-0024"
 displayname="SynoSimpleUSBMirror"
 description="Mirror Synology shared folders to USB drives identified by a per-job key file."
 maintainer="SynoSimpleUSBMirror"

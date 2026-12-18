@@ -37,9 +37,9 @@ Open **Help** at the top of the app for offline instructions on setup, rotating 
 
 7. **Run or schedule the backup.** Once the app recognizes the drive, choose **Actions → Run** to start a backup. To set up a weekly task in DSM Task Scheduler, choose **Actions → Schedule**. Schedule changes require HTTPS and DSM password confirmation.
 
-### Upgrade scheduled jobs from RC3–RC8
+### Upgrade scheduled jobs from 1.3.5 RC3–RC8
 
-If a job shows **Update schedule**, its DSM task still calls a script removed in RC9. **Scheduled runs for that job will fail until you update the task.** Manual backups work immediately.
+If a job shows **Update schedule**, its DSM task still calls a script that is no longer included. **Scheduled runs for that job will fail until you update the task.** Manual backups work immediately.
 
 Open DSM over HTTPS, choose **Actions → Schedule**, enter your DSM password and select **Update schedule** once for each affected job. The app keeps the existing schedule, notification settings and enabled or disabled state. Ordinary backup schedules need no changes.
 
@@ -104,7 +104,7 @@ A USB disconnect, power loss or abrupt process termination can leave a temporary
 
 Reconnect **the same drive** and run the job again with the affected share selected. If the file needs to be transferred, rsync starts a fresh copy. The next successful deletion pass removes destination-only temporary files inside the mirror, just like any other file absent from the source. The log may show `*deleting  .Backup.bin.tqAwYm`. Excluded paths, files outside the selected shares and files with matching source names are outside this cleanup. There is no separate scan for partial files.
 
-By default, the new copy needs enough room **before** cleanup can run. If that share's copy fails, its deletion pass is skipped. Pre-releases with **Delete obsolete files before copying each share** enabled perform cleanup first. Earlier deletions remain in effect even if the transfer is interrupted.
+By default, the new copy needs enough room **before** cleanup can run. If that share's copy fails, its deletion pass is skipped. If you enable **Delete obsolete files before copying each share**, cleanup runs first. Earlier deletions remain in effect even if the transfer is interrupted.
 
 ### rsync reference for administrators and developers
 
@@ -135,7 +135,7 @@ rsync "${RSYNC_OPTIONS[@]}" --delete-after -- "$source/" ./
 
 Between passes the script rechecks the USB mount, key file, destination directory and source identity (device and inode). The second pass is a full synchronization and can also transfer new changes. It deletes obsolete files at the end of that share's transfer. The whole job is neither a snapshot nor a transaction.
 
-In pre-releases with the optional delete-before setting enabled, a **single** command replaces both passes for each share. The default is off.
+With **Delete obsolete files before copying each share** enabled, a **single** command replaces both passes for each share. The default is off.
 
 ```bash
 rsync "${RSYNC_OPTIONS[@]}" --delete-before -- "$source/" ./

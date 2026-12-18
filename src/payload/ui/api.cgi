@@ -73,7 +73,7 @@ existing_job() {
 
 send_list() {
     local config id separator= RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS
-    local drive_found drive_completed
+    local drive_found drive_completed current
     headers '200 OK' 'application/json'
     printf '{"jobs":['
     for config in "$STATE"/jobs/*/config; do
@@ -95,6 +95,11 @@ send_list() {
         printf '%s{"id":' "$separator"; json_string "$id"
         printf ',"name":'; json_string "$NAME"
         printf ',"status":'; json_string "$RUN_STATUS"
+        if [[ "$RUN_STATUS" == running ]] &&
+            IFS= read -r current 2>/dev/null < "$JOB/current-source" &&
+            [[ "$current" =~ ^[1-9][0-9]*$ ]] && (( current <= ${#SOURCES[@]} )); then
+            printf ',"currentSource":%s,"totalSources":%s' "$current" "${#SOURCES[@]}"
+        fi
         printf ',"updated":'; json_string "$RUN_UPDATED"
         printf ',"lastStarted":'; json_string "$LAST_STARTED"
         printf ',"lastSuccess":'; json_string "$LAST_SUCCESS"

@@ -25,7 +25,15 @@ check_drive() {
 
 check_drive || { echo 'The USB drive or its key file changed.' >&2; exit 1; }
 errors=0
+index=0
 for source in "$@"; do
+    (( index += 1 ))
+    if [[ -n "$MIRROR_PROGRESS" ]]; then
+        # A failed progress update must not stop the backup.
+        printf '%s\n' "$index" > "$MIRROR_PROGRESS.tmp" &&
+            mv -f -- "$MIRROR_PROGRESS.tmp" "$MIRROR_PROGRESS" ||
+            rm -f -- "$MIRROR_PROGRESS.tmp" "$MIRROR_PROGRESS"
+    fi
     folder=${source##*/}
     destination="./$folder"
     printf '\nSource: %s\nDestination: %s/%s\n' "$source" "$DRIVE" "$folder"

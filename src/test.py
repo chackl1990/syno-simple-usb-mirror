@@ -235,6 +235,22 @@ fi
     finally:
         if automatic.poll() is None: automatic.terminate(); automatic.wait(timeout=10)
     print('OK: scheduled jobs can be cancelled',flush=True)
+    second=src.with_name('Documents')
+    second.mkdir()
+    call('save',method='POST',arg=id2,body=f'Two shares\n{k2}\n{src}\n{second}')
+    start(id2,'slow')
+    for index in (1,2):
+        end=time.monotonic()+7
+        while time.monotonic()<end:
+            job=jobs()[id2]
+            if job.get('currentSource')==index: break
+            time.sleep(.05)
+        else:
+            raise AssertionError((index,job))
+        assert job['status']=='running' and job['totalSources']==2
+    wait(id2,'success')
+    assert 'currentSource' not in jobs()[id2]
+    print('OK: running status tracks both configured shares and clears after completion',flush=True)
     call('delete',method='POST',arg=id2)
     assert id2 not in jobs()
     assert (usb/'Pictures/copied.txt').exists()

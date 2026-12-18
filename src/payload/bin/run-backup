@@ -80,12 +80,13 @@ if ! open_usb_log "$stamp" "$KEY"; then
     echo 'Could not create the USB log.' >&2
     finish 1
 fi
+rm -f -- "$JOB/current-source" || finish 1
 write_status running || finish 1
 echo "USB log: $DRIVE/$USB_LOG_PATH"
 set -o pipefail
 {
     printf 'Start: %s\nJob: %s\n' "$stamp" "$NAME"
-    "$TARGET/bin/mirror-backup" "$DRIVE" "$KEY" "${SOURCES[@]}"
+    MIRROR_PROGRESS="$JOB/current-source" "$TARGET/bin/mirror-backup" "$DRIVE" "$KEY" "${SOURCES[@]}"
     mirror_status=$?
     printf 'Copy pass finished (exit %s). Flushing pending writes.\n' "$mirror_status"
     (( mirror_status == 0 ))

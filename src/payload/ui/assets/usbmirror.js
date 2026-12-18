@@ -150,6 +150,9 @@ function render(jobs) {
     name.className = 'job-name';
     name.textContent = job.name;
     state.textContent = labels[job.status] || job.status;
+    if (job.status === 'running' && job.currentSource && job.totalSources) {
+      state.textContent += ` (${job.currentSource} / ${job.totalSources})`;
+    }
     state.dataset.state = job.status;
     drive.className = 'drive-status';
     if (job.driveCompleted) {

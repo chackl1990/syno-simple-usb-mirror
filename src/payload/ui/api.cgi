@@ -90,8 +90,7 @@ send_usb_io() {
 
 send_list() {
     local config id separator='' RUN_STATUS RUN_UPDATED LAST_STARTED LAST_SUCCESS RUN_WARNING RUN_WARNING_THRESHOLD
-    local drive_found drive_completed current scan=1
-    lock_usb_scan -sn || scan=0
+    local drive_found drive_completed current
     headers '200 OK' 'application/json'
     printf '{"jobs":['
     for config in "$STATE"/jobs/*/config; do
@@ -101,12 +100,12 @@ send_list() {
         load_job || continue
         load_status
         if active; then
-            case "$RUN_STATUS" in waiting|running|cancelling|finalizing|checking) ;; *) RUN_STATUS=waiting ;; esac
+            case "$RUN_STATUS" in waiting|running|cancelling|finalizing) ;; *) RUN_STATUS=waiting ;; esac
         else
-            case "$RUN_STATUS" in waiting|running|cancelling|finalizing|checking) RUN_STATUS=interrupted ;; esac
+            case "$RUN_STATUS" in waiting|running|cancelling|finalizing) RUN_STATUS=interrupted ;; esac
         fi
         drive_found=false drive_completed=
-        if (( scan )) && find_drive 2>/dev/null; then
+        if find_drive 2>/dev/null; then
             drive_found=true
             drive_completed=$(read_usb_finish "$DRIVE" "$KEY") || drive_completed=
         fi
@@ -118,7 +117,7 @@ send_list() {
             printf ',"warning":'; json_string "$RUN_WARNING"
             if [[ -n "$RUN_WARNING_THRESHOLD" ]]; then printf ',"warningThreshold":%s' "$RUN_WARNING_THRESHOLD"; fi
         fi
-        if [[ "$CHECK_USB" == 1 ]]; then printf ',"checkUsb":true'; fi
+        if [[ "$LEGACY_SCHEDULE" == 1 || -f "$JOB/review-schedule" ]]; then printf ',"legacySchedule":true'; fi
         if [[ "$RUN_STATUS" == running ]] &&
             IFS= read -r current 2>/dev/null < "$JOB/current-source" &&
             [[ "$current" =~ ^[1-9][0-9]*$ ]] && (( current <= ${#SOURCES[@]} )); then
@@ -128,7 +127,6 @@ send_list() {
         printf ',"lastStarted":'; json_string "$LAST_STARTED"
         printf ',"lastSuccess":'; json_string "$LAST_SUCCESS"
         printf ',"driveFound":%s,"driveCompleted":' "$drive_found"; json_string "$drive_completed"
-        if (( ! scan )); then printf ',"usbPaused":true'; fi
         if [[ "$DRIVE_CONFLICT" == true ]]; then printf ',"driveConflict":true'; fi
         if [[ "$drive_found" == true ]]; then
             if [[ ",$DRIVE_OPTIONS," == *,ro,* ]]; then printf ',"readOnly":true'; fi
@@ -157,12 +155,10 @@ send_choices() {
     done
     printf '],"drives":['
     separator=
-    if lock_usb_scan -sn; then
-        for item in /volumeUSB*/usbshare*; do
-            usb_valid "$item" || continue
-            printf '%s' "$separator"; json_string "$item"; separator=,
-        done
-    fi
+    for item in /volumeUSB*/usbshare*; do
+        usb_valid "$item" || continue
+        printf '%s' "$separator"; json_string "$item"; separator=,
+    done
     printf ']}\n'
 }
 
@@ -187,18 +183,17 @@ save() {
         [[ ! ${selected["$folder"]+yes} ]] || bad 'Two selected shares have the same destination name.'
         selected["$folder"]=1
     done
-    if [[ "$ACTION" == prepare && -z "$ID" ]]; then
-        ID=$(random_key) || failed 'Could not allocate a job ID.'
-        respond '200 OK' "$ID"
-    elif [[ "$ACTION" == create ]]; then
-        open_job "$ID" && mkdir -- "$JOB" || failed 'Could not create the job.'
-    elif [[ -z "$ID" ]]; then
+    if [[ -z "$ID" ]]; then
         ID=$(random_key) && open_job "$ID" && mkdir -- "$JOB" || failed 'Could not create the job.'
     else
         existing_job
     fi
     take_job || busy
-    if [[ "$ACTION" == prepare ]]; then respond '200 OK' "$ID"; fi
+    # Editing a job before updating its old DSM task must not hide the reminder.
+    # Read the previous config in a subshell so the new settings stay intact.
+    if (load_job && [[ "$LEGACY_SCHEDULE" == 1 ]]); then
+        : > "$JOB/review-schedule" || failed 'Could not save the schedule reminder.'
+    fi
     temporary=$(mktemp "$JOB/config.XXXXXX") || failed 'Could not open the file.'
     if ! job_text > "$temporary" ||
         ! mv -f -- "$temporary" "$JOB/config"; then
@@ -213,7 +208,6 @@ create_marker() {
     existing_job
     take_job || busy
     load_job || failed 'Could not read the job.'
-    lock_usb_scan -sn || respond '409 Conflict' 'A USB file system check is in progress.'
     usb_valid "$BODY" && cd -- "$BODY" || bad 'Select a connected USB drive.'
     take_drive "$USB_DEVICE" -n || respond '409 Conflict' 'This USB drive is in use.'
     usb_valid "$BODY" && [[ "$BODY" -ef . ]] || bad 'The USB drive changed.'
@@ -227,31 +221,10 @@ create_marker() {
     respond '200 OK' 'Key file created.'
 }
 
-prepare_repair() {
-    local ticket temporary
-    existing_job
-    take_job || busy
-    load_job || failed 'Could not read the job.'
-    lock_usb_scan -sn || respond '409 Conflict' 'A USB file system check is in progress.'
-    find_drive 2>/dev/null || respond '409 Conflict' 'Connect exactly one drive with the key file for this job.'
-    take_drive "$DRIVE_DEVICE" -n || respond '409 Conflict' 'This USB drive is in use.'
-    ticket=$(random_key) && temporary=$(mktemp "$JOB/repair.XXXXXX") ||
-        failed 'Could not prepare USB repair.'
-    # Bind this short-lived, single-use request to the exact mount shown in
-    # the confirmation dialog, even if a rotating drive has the same key.
-    printf '%s %s %s %s\n' "$ticket" "$KEY" "$DRIVE_MOUNT_ID:$DRIVE_DEVICE" "$(date +%s)" > "$temporary" &&
-        mv -f -- "$temporary" "$JOB/repair-ticket" || failed 'Could not prepare USB repair.'
-    headers '200 OK' 'application/json'
-    printf '{"ticket":"%s","key":"%s","mount":"%s","path":' "$ticket" "$KEY" "$DRIVE_MOUNT_ID:$DRIVE_DEVICE"
-    json_string "$DRIVE"
-    printf '}\n'
-}
-
 start_job() {
     existing_job
     take_job || busy
     load_job || failed 'Could not read the job.'
-    [[ "$CHECK_USB" == 0 ]] || respond '409 Conflict' 'Use the authorized DSM task for this backup.'
     begin_run || failed 'Could not initialize the backup run.'
     if command -v setsid >/dev/null 2>&1; then
         nohup setsid "$TARGET/bin/run-backup" web "$ID" </dev/null >>"$JOB/last.log" 2>&1 &
@@ -270,7 +243,6 @@ stop_job() {
     case "$phase" in
         cancelling) respond '202 Accepted' 'Cancellation has already been requested.' ;;
         finalizing) respond '409 Conflict' 'The backup is already finalizing and flushing pending writes.' ;;
-        checking) respond '409 Conflict' 'A file system check cannot be cancelled.' ;;
         waiting|running) ;;
         *) respond '409 Conflict' 'This backup is already stopping.' ;;
     esac
@@ -319,9 +291,8 @@ case "${REQUEST_METHOD:-}:$ACTION" in
         rm -f -- "$STATE/rights/$ID.result" || failed 'Could not remove the result file.'
         respond '200 OK' ''
         ;;
-    POST:save|POST:prepare|POST:create) save ;;
+    POST:save) save ;;
     POST:marker) create_marker ;;
-    POST:repair-target) prepare_repair ;;
     POST:start) start_job ;;
     POST:stop) stop_job ;;
     POST:delete)

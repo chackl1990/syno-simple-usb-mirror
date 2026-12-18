@@ -4,15 +4,12 @@ const $ = (id) => document.getElementById(id);
 const actionMenu = $('actions-menu');
 const labels = {
   never: 'Ready', waiting: 'Queued', running: 'Running',
-  cancelling: 'Cancelling', finalizing: 'Flushing writes', checking: 'Checking USB',
+  cancelling: 'Cancelling', finalizing: 'Flushing writes',
   cancelled: 'Cancelled', interrupted: 'Interrupted', success: 'Succeeded', error: 'Failed',
   warning: 'Succeeded with warning',
-  repaired: 'USB repair succeeded', repair_error: 'USB repair failed', repair_skipped: 'USB repair skipped',
 };
-const activeStates = ['waiting', 'running', 'cancelling', 'finalizing', 'checking'];
+const activeStates = ['waiting', 'running', 'cancelling', 'finalizing'];
 let editId = '';
-let originalCheckKey = '';
-let legacyCheck = false;
 let savingJob = false;
 let markerId = '';
 let logId = '';
@@ -21,9 +18,9 @@ let signature = '';
 const usbSamples = new Map();
 let scheduleJob = null;
 let scheduleBusy = false;
+let previousTaskId = null;
+const scheduleNotices = new Map();
 let rightsBusy = false;
-let repairBusy = false;
-let repairTarget = null;
 let openActionMenu = null;
 
 async function request(action, id = '', method = 'GET', body) {
@@ -38,7 +35,7 @@ async function request(action, id = '', method = 'GET', body) {
     },
   });
   if (!response.ok) throw new Error((await response.text()).trim());
-  return ['list', 'choices', 'repair-target'].includes(action) ? response.json() : response.text();
+  return ['list', 'choices'].includes(action) ? response.json() : response.text();
 }
 
 function feedback(message, error = false) {
@@ -83,14 +80,7 @@ function populateActions(job) {
   const focused = actionMenu.contains(document.activeElement) ? document.activeElement.textContent : '';
   const active = activeStates.includes(job.status);
   const buttons = [
-    action('Run', async () => {
-      if (!job.checkUsb) return change('start', job.id);
-      const previousChecker = await DsmSchedule.runChecked(job);
-      feedback(previousChecker
-        ? 'Backup requested with the previous checker. Save via Actions → Edit to authorize the new automatic exFAT repair.'
-        : 'Backup requested in DSM Task Scheduler.');
-      await refresh();
-    }, active),
+    action('Run', () => change('start', job.id), active),
     action('Cancel', async () => {
       await change('stop', job.id);
       await showLog(job);
@@ -98,7 +88,6 @@ function populateActions(job) {
     action('Edit', () => edit(job.id), active),
     action('Schedule', () => openSchedule(job)),
     action('Key file', () => marker(job.id), active),
-    action('Repair USB now', () => openRepair(job), active || !job.driveFound || job.usbPaused || repairBusy),
     action('Log', () => showLog(job)),
     action('Delete', () => {
       if (window.confirm('Delete job “' + job.name + '”? USB data will be kept.')) {
@@ -191,26 +180,23 @@ function render(jobs) {
     name.className = 'job-name';
     name.textContent = job.name;
     state.textContent = labels[job.status] || job.status;
-    if (job.status === 'warning') {
-      if (job.warning === 'space' || job.warning === 'both') {
-        state.appendChild(document.createElement('small')).textContent =
-          `USB usage exceeded ${job.warningThreshold}% at backup completion.`;
-      }
-      if (job.warning !== 'space') {
-        state.appendChild(document.createElement('small')).textContent = 'USB check and repair skipped. Required tool unavailable.';
-      }
-    }
     if (job.status === 'running' && job.currentSource && job.totalSources) {
       state.textContent += ` (${job.currentSource}/${job.totalSources})`;
+    }
+    if (job.status === 'warning' && job.warningThreshold) {
+      state.appendChild(document.createElement('small')).textContent =
+        `USB usage exceeded ${job.warningThreshold}% at backup completion.`;
+    }
+    const notice = scheduleNotices.get(job.id);
+    if (notice) {
+      const button = state.appendChild(action(notice, () => openSchedule(job)));
+      button.className = 'schedule-notice';
+      button.title = 'Review the DSM task before the next scheduled backup.';
     }
     state.dataset.state = job.status;
     drive.className = 'drive-status';
     if (job.driveConflict) {
       drive.textContent = 'Multiple matching drives. Connect only one at a time.';
-    } else if (job.status === 'checking' && !job.driveFound) {
-      drive.textContent = 'Offline for check';
-    } else if (job.usbPaused) {
-      drive.textContent = 'USB polling paused';
     } else if (job.driveCompleted) {
       drive.replaceChildren('Last completed ', timestamp(job.driveCompleted));
     } else {
@@ -230,9 +216,7 @@ function render(jobs) {
     trigger.setAttribute('aria-label', 'Actions for ' + job.name);
     trigger.onclick = () => toggleActions(job, trigger);
     if (openActionMenu?.trigger === trigger &&
-        (openActionMenu.job.status !== job.status || openActionMenu.job.name !== job.name ||
-         openActionMenu.job.checkUsb !== job.checkUsb || openActionMenu.job.driveFound !== job.driveFound ||
-         openActionMenu.job.usbPaused !== job.usbPaused)) {
+        (openActionMenu.job.status !== job.status || openActionMenu.job.name !== job.name)) {
       openActionMenu.job = job;
       populateActions(job);
     }
@@ -265,15 +249,38 @@ async function checkForUpdates() {
   else show();
 }
 
+// Inspect only jobs that referenced a previous DSM task, once per app session.
+// The normal Run action is independent of Task Scheduler.
+async function reviewSchedule(job) {
+  scheduleNotices.set(job.id, '');
+  try {
+    const task = await DsmSchedule.find(job);
+    if (!task?.legacy) return;
+    scheduleNotices.set(job.id, 'Update schedule');
+  } catch {
+    scheduleNotices.set(job.id, 'Review schedule');
+  }
+  signature = '';
+  await refresh();
+}
+
+function clearScheduleNotice(job) {
+  scheduleNotices.set(job.id, '');
+  signature = '';
+  void refresh();
+}
+
 async function refresh() {
   if (loading) return;
   loading = true;
   try {
     const { jobs } = await request('list');
     render(jobs);
+    for (const job of jobs) {
+      if (job.legacySchedule && !scheduleNotices.has(job.id)) void reviewSchedule(job);
+    }
     if ($('feedback').textContent.startsWith('Connecting to DSM')) feedback('');
     if (logId) await refreshLog(logId);
-    if (!repairBusy && DsmRepair.pending()) await checkRepairResult();
   } catch (error) {
     feedback(error.message, true);
   } finally {
@@ -349,81 +356,9 @@ async function showLog(job) {
   await refreshLog(job.id);
 }
 
-async function checkRepairResult() {
-  const id = DsmRepair.pending();
-  if (!id || repairBusy) return;
-  repairBusy = true;
-  try {
-    const result = await DsmRepair.completed(id);
-    if (!result) return;
-    await DsmRepair.remove(id);
-    await request('rights-clear', id, 'POST');
-    DsmRepair.forget(id);
-    feedback(result.exit === 0 ? 'USB repair completed. Backup timestamps are unchanged.'
-      : result.exit === 69 ? 'USB repair skipped. See Actions → Log for details.'
-      : 'USB repair failed. Check Actions → Log and External Devices in DSM.', result.exit !== 0);
-  } finally {
-    repairBusy = false;
-  }
-}
-
-async function openRepair(job) {
-  if (window.location.protocol !== 'https:') throw new Error('Open DSM over HTTPS to repair USB drives.');
-  if (repairBusy || DsmRepair.pending()) throw new Error('A manual USB repair is already pending.');
-  const target = await request('repair-target', job.id, 'POST');
-  repairTarget = { job, target };
-  $('repair-target').textContent = job.name + ' · ' + target.path;
-  $('repair-password').value = '';
-  $('repair-error').textContent = '';
-  $('repair-dialog').showModal();
-}
-
-$('repair-dialog').addEventListener('cancel', (event) => {
-  if (repairBusy) event.preventDefault();
-});
-$('repair-dialog').addEventListener('close', () => {
-  $('repair-password').value = '';
-  repairTarget = null;
-});
-$('repair-form').onsubmit = async (event) => {
-  event.preventDefault();
-  if (!repairTarget || repairBusy) return;
-  const { job, target } = repairTarget;
-  const password = $('repair-password').value;
-  $('repair-password').value = '';
-  repairBusy = true;
-  $('repair-confirm').disabled = $('repair-form').querySelector('[data-close]').disabled = true;
-  try {
-    const { ticket, key, mount } = target;
-    await DsmRepair.requestRun(password, { job: job.id, ticket, key, mount });
-    $('repair-dialog').close();
-    feedback('Manual repair requested. Leave the USB drive connected.');
-    await showLog(job);
-  } catch (error) {
-    $('repair-error').textContent = error.message;
-  } finally {
-    repairBusy = false;
-    $('repair-confirm').disabled = $('repair-form').querySelector('[data-close]').disabled = false;
-  }
-  await refresh();
-};
-
-function updateCheckFields() {
-  const enabled = $('check-usb').checked;
-  const changed = legacyCheck || (enabled ? $('key').value : '') !== originalCheckKey;
-  $('check-info').hidden = !enabled;
-  $('check-upgrade').hidden = !enabled || !legacyCheck;
-  $('check-auth').hidden = !changed || window.location.protocol !== 'https:';
-  $('check-password').required = !$('check-auth').hidden;
-  if (!changed) $('check-password').value = '';
-}
-
-$('check-usb').onchange = updateCheckFields;
-$('key').oninput = updateCheckFields;
 $('editor').addEventListener('cancel', (event) => {
   if (savingJob) event.preventDefault();
 });
-$('editor').addEventListener('close', () => { $('check-password').value = ''; });
 
 async function edit(id = '') {
   const [values, choices] = await Promise.all([
@@ -432,18 +367,13 @@ async function edit(id = '') {
   ]);
   const [name, key, ...selected] = id ? values.trimEnd().split('\n') : ['', values.trim()];
   const options = selected[0]?.startsWith('options=') ? selected.shift().slice(8).split(',') : [];
-  const task = options[1] === '1' ? await DsmSchedule.find({ id }) : null;
   if ($('editor').open) return;
   editId = id;
-  legacyCheck = Boolean(task?.legacyCheck);
   $('edit-title').textContent = id ? 'Edit backup' : 'Create backup';
   $('name').value = name;
   $('key').value = key;
   $('delete-first').checked = options[0] === '1';
-  $('check-usb').checked = options[1] === '1';
   $('space-threshold').value = options[2] ?? $('space-threshold').defaultValue;
-  originalCheckKey = task?.checkKey || '';
-  updateCheckFields();
   $('edit-error').textContent = '';
   for (const label of $('sources').querySelectorAll('label')) label.remove();
   const access = new Map(choices.sources.map(({ path, readable }) => [path, readable]));
@@ -470,23 +400,30 @@ async function marker(id) {
   $('marker').showModal();
 }
 
-function scheduleInputs(values, hasTask) {
+function scheduleInputs(task) {
+  const values = DsmSchedule.formValues(task);
   const secure = window.location.protocol === 'https:';
-  const editable = values.supported && secure;
+  previousTaskId = task?.legacy ? task.id : null;
+  const updating = previousTaskId !== null;
+  const editable = values.supported && secure && !updating;
+  $('schedule-title').textContent = updating ? 'Update existing DSM task' : 'Schedule in DSM Task Scheduler';
+  $('schedule-fields').hidden = updating;
   $('schedule-enabled').checked = values.enabled;
   $('schedule-time').value = values.time;
   for (const box of $('schedule-days').querySelectorAll('input')) {
     box.checked = values.days.includes(Number(box.value));
   }
-  for (const field of ['schedule-enabled', 'schedule-time', 'schedule-days', 'schedule-password', 'schedule-save']) {
+  for (const field of ['schedule-enabled', 'schedule-time', 'schedule-days']) {
     $(field).disabled = !editable;
   }
-  $('schedule-remove').hidden = !hasTask || Boolean(scheduleJob.checkUsb);
+  $('schedule-password').disabled = $('schedule-save').disabled = !secure || (!updating && !editable);
+  $('schedule-save').textContent = updating ? 'Update schedule' : 'Save schedule';
+  $('schedule-remove').hidden = !task;
   $('schedule-remove').disabled = !secure;
   $('schedule-message').textContent = !secure
     ? 'Open DSM over HTTPS to edit schedules.'
-    : !values.supported ? 'Edit this advanced schedule in DSM Task Scheduler.'
-    : scheduleJob.checkUsb ? 'Disable the schedule to keep USB checks available for manual runs.' : '';
+    : updating ? 'This task points to a removed script. Confirm once to update the command. The schedule and notification settings will stay unchanged. The task will remain ' + (values.enabled ? 'enabled.' : 'disabled.')
+    : !values.supported ? 'Edit this advanced schedule in DSM Task Scheduler.' : '';
 }
 
 async function openSchedule(job) {
@@ -497,7 +434,7 @@ async function openSchedule(job) {
     scheduleJob = job;
     $('schedule-job').textContent = job.name;
     $('schedule-password').value = '';
-    scheduleInputs(DsmSchedule.formValues(task), Boolean(task));
+    scheduleInputs(task);
     $('schedule').showModal();
   } finally {
     scheduleBusy = false;
@@ -513,12 +450,17 @@ $('schedule-form').onsubmit = async (event) => {
   const password = $('schedule-password').value;
   $('schedule-password').value = '';
   try {
-    const days = [...$('schedule-days').querySelectorAll('input:checked')].map((input) => Number(input.value));
-    await DsmSchedule.save(scheduleJob, {
-      time: $('schedule-time').value,
-      enabled: $('schedule-enabled').checked,
-      days,
-    }, password);
+    if (previousTaskId !== null) {
+      await DsmSchedule.migrate(scheduleJob, previousTaskId, password);
+    } else {
+      const days = [...$('schedule-days').querySelectorAll('input:checked')].map((input) => Number(input.value));
+      await DsmSchedule.save(scheduleJob, {
+        time: $('schedule-time').value,
+        enabled: $('schedule-enabled').checked,
+        days,
+      }, password);
+    }
+    clearScheduleNotice(scheduleJob);
     $('schedule').close();
     feedback('Schedule saved in DSM Task Scheduler.');
   } catch (error) {
@@ -534,6 +476,7 @@ $('schedule-remove').onclick = async () => {
   scheduleBusy = true;
   try {
     await DsmSchedule.remove(scheduleJob);
+    clearScheduleNotice(scheduleJob);
     $('schedule').close();
     feedback('Schedule removed from DSM Task Scheduler.');
   } catch (error) {
@@ -557,29 +500,14 @@ $('settings').onsubmit = async (event) => {
   const submit = event.submitter;
   submit.disabled = true;
   $('settings').querySelector('[data-close]').disabled = true;
-  const password = $('check-password').value;
-  $('check-password').value = '';
   try {
     const sources = [...$('sources').querySelectorAll('input:checked')].map((input) => input.value);
     const name = $('name').value;
     const key = $('key').value;
-    const check = $('check-usb').checked;
     const threshold = $('space-threshold').valueAsNumber;
-    const options = `options=${Number($('delete-first').checked)},${Number(check)},${threshold}`;
+    const options = `options=${Number($('delete-first').checked)},0,${threshold}`;
     const body = [name, key, options, ...sources].join('\n');
-    let id = editId;
-    if (check || originalCheckKey) {
-      if (window.location.protocol !== 'https:') throw new Error('Open DSM over HTTPS to manage USB checks.');
-      // Validate before changing a DSM task. Only persist the job after authorization.
-      id = (await request('prepare', id, 'POST', body)).trim();
-      try {
-        await DsmSchedule.setCheck({ id, name }, check ? key : '', password);
-      } catch (error) {
-        $('check-auth').hidden = false;
-        throw error;
-      }
-    }
-    await request(id && !editId ? 'create' : 'save', id, 'POST', body);
+    await request('save', editId, 'POST', body);
     $('editor').close();
     feedback('Job saved.');
     await refresh();

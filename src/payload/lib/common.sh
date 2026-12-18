@@ -117,13 +117,6 @@ find_drive() {
     [[ -n "$DRIVE" ]] || { printf '%s\n' 'No USB drive with this key file was found.' >&2; return 1; }
 }
 
-# Discovery reads key files on every drive. Suspend it during an offline
-# check so polling and queued jobs cannot access the partition or pick up
-# another drive with the same key while the first one is unmounted.
-lock_usb_scan() {
-    exec 10>>"$STATE/locks/usb-scan.lock" && flock "$@" 10
-}
-
 take_drive() {
     local device=$1
     [[ "$device" =~ ^[0-9]+:[0-9]+$ ]] || return 1
@@ -200,11 +193,13 @@ read_usb_finish() {
 
 parse_job() {
     IFS= read -r NAME && IFS= read -r KEY && mapfile -t SOURCES || return 1
-    # Older jobs have either two options or only source paths after the key.
-    DELETE_FIRST=0 CHECK_USB=0 SPACE_THRESHOLD=90
+    # The second field in RC3–RC8 identifies jobs that may need a DSM task
+    # update. It has no effect on a run and is always zero in new job settings.
+    DELETE_FIRST=0 SPACE_THRESHOLD=90 LEGACY_SCHEDULE=0
     if [[ "${SOURCES[0]}" == options=* ]]; then
         [[ "${SOURCES[0]}" =~ ^options=([01]),([01])(,([1-9][0-9]?|100))?$ ]] || return 1
-        DELETE_FIRST=${BASH_REMATCH[1]} CHECK_USB=${BASH_REMATCH[2]}
+        DELETE_FIRST=${BASH_REMATCH[1]}
+        LEGACY_SCHEDULE=${BASH_REMATCH[2]}
         SPACE_THRESHOLD=${BASH_REMATCH[4]:-$SPACE_THRESHOLD}
         SOURCES=("${SOURCES[@]:1}")
     fi
@@ -216,7 +211,7 @@ load_job() {
 }
 
 job_text() {
-    printf '%s\n' "$NAME" "$KEY" "options=$DELETE_FIRST,$CHECK_USB,$SPACE_THRESHOLD" "${SOURCES[@]}"
+    printf '%s\n' "$NAME" "$KEY" "options=$DELETE_FIRST,0,$SPACE_THRESHOLD" "${SOURCES[@]}"
 }
 
 load_status() {
@@ -228,11 +223,21 @@ load_status() {
     RUN_UPDATED=${lines[1]:-}
     LAST_STARTED=${lines[2]:-}
     LAST_SUCCESS=${lines[3]:-}
-    # A warning saved by RC4 always meant the checker was unavailable.
-    if [[ "$RUN_STATUS" == warning ]]; then RUN_WARNING=${lines[4]:-check}; fi
+    # Preserve earlier copy timestamps. Some old status records describe
+    # a separate maintenance run, with no information on the backup result.
+    case "$RUN_STATUS" in
+        checking) RUN_STATUS=interrupted ;;
+        warning)
+            case "${lines[4]:-}" in
+                space|both) RUN_WARNING=space ;;
+                *) RUN_STATUS=success ;;
+            esac ;;
+        never|waiting|running|cancelling|finalizing|cancelled|interrupted|success|error) ;;
+        *) RUN_STATUS=never ;;
+    esac
     # Preserve the threshold at completion even if the job is edited later.
     # RC5 used a fixed 90% and did not store it in the status file.
-    if [[ "$RUN_WARNING" == space || "$RUN_WARNING" == both ]]; then
+    if [[ "$RUN_WARNING" == space ]]; then
         RUN_WARNING_THRESHOLD=${lines[5]:-90}
         [[ "$RUN_WARNING_THRESHOLD" =~ ^([1-9][0-9]?|100)$ ]] || RUN_WARNING_THRESHOLD=90
     fi
@@ -254,7 +259,7 @@ write_status() {
     if [[ "$1" == success || "$1" == warning ]]; then LAST_SUCCESS=$now; fi
     RUN_WARNING='' RUN_WARNING_THRESHOLD=''
     if [[ "$1" == warning ]]; then RUN_WARNING=$2; fi
-    if [[ "$RUN_WARNING" == space || "$RUN_WARNING" == both ]]; then RUN_WARNING_THRESHOLD=$SPACE_THRESHOLD; fi
+    if [[ "$RUN_WARNING" == space ]]; then RUN_WARNING_THRESHOLD=$SPACE_THRESHOLD; fi
     temporary=$(mktemp "$JOB/status.XXXXXX") || return 1
     if printf '%s\n' "$1" "$now" "$LAST_STARTED" "$LAST_SUCCESS" "$RUN_WARNING" "$RUN_WARNING_THRESHOLD" > "$temporary" &&
        mv -f -- "$temporary" "$JOB/status"; then

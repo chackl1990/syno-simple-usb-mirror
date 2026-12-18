@@ -7,7 +7,6 @@ const { spawnSync } = require('node:child_process');
 
 const project = __dirname;
 const source = fs.readFileSync(path.join(project,'payload/ui/assets/rights.js'), 'utf8');
-const schedule = fs.readFileSync(path.join(project,'payload/ui/assets/schedule.js'), 'utf8');
 const asset = fs.readFileSync(path.join(project,'payload/ui/assets/grant-permissions.txt'), 'utf8');
 const digest = crypto.createHash('sha256').update(asset.replace(/\n+$/, '')).digest('hex');
 const store = new Map();
@@ -31,7 +30,6 @@ const browser = {
     return { status: report ? 200 : 404, ok: Boolean(report), text: async () => report };
   },
   DsmSchedule: {
-    repairScript: vm.runInNewContext(schedule + '\nDsmSchedule.repairScript;'),
     webApi: async (api, version, method, fields) => {
       calls.push(method);
       switch (method) {
@@ -43,7 +41,7 @@ const browser = {
           assert.equal(fields.enable, false);
           assert.equal(fields.owner, 'root');
           assert.equal(fields.SynoConfirmPWToken, 'confirmation');
-          assert.match(fields.name, /^USBMirror (Permissions|Repair) [a-f0-9]{32}$/);
+          assert.match(fields.name, /^USBMirror Permissions [a-f0-9]{32}$/);
           task = { ...fields, id: 17 };
           return { id: 17 };
         case 'list':
@@ -109,35 +107,6 @@ async function main() {
   await assert.rejects(api.requestRun('test-confirm'), /HTTPS/);
   assert.equal(calls.length,before);
 
-  browser.window.location.protocol='https:';
-  refuseStart = false;
-  const repair = vm.runInNewContext(source + '\nDsmRepair;', { ...browser });
-  const target = { job: 'j'.repeat(32), key: 'k'.repeat(32), mount: '35:8:1', ticket: 't'.repeat(32) };
-  for (const field of Object.keys(target)) {
-    await assert.rejects(repair.requestRun('test-confirm', { ...target, [field]: 'invalid' }), /Invalid manual repair/);
-  }
-  const rid = await repair.requestRun('test-confirm', target);
-  const command = JSON.parse(task.extra).script;
-  assert.equal(api.pending(), null);
-  assert.equal(task.name, 'USBMirror Repair ' + rid);
-  assert.ok(!command.includes('test-confirm'));
-  assert.ok(command.includes('usb-check ' + Object.values(target).join(' ')));
-  assert.equal(spawnSync('bash',['-n'],{input:command}).status,0);
-  assert.ok(Buffer.byteLength(command,'utf8') < 4095);
-  const reopened = vm.runInNewContext(source + '\nDsmRepair;', { ...browser });
-  assert.equal(reopened.pending(),rid);
-  assert.equal(await reopened.completed(rid),null);
-  task.extra = JSON.stringify({script: command + '\necho changed'});
-  await assert.rejects(reopened.remove(rid), /does not match/);
-  task.extra = JSON.stringify({script:command});
-  report = '69\n';
-  assert.equal((await reopened.completed(rid)).exit,69);
-  await reopened.remove(rid);
-  reopened.forget(rid);
-  assert.equal(repair.pending(),null);
-  assert.equal(task,null);
-  console.log('OK: manual repair task validates its mount, preserves unrelated tasks and cleans up after reload.');
-
   const tmp = fs.mkdtempSync(path.join(project,'rights-fixture-'));
   try {
     const pkg = path.join(tmp,'pkg');
@@ -167,21 +136,6 @@ async function main() {
     assert.equal(bad.status,1,bad.stderr);
     assert.ok(!bad.stdout.includes('UNGEPRUEFT'));
     assert.match(fs.readFileSync(result,'utf8'),/^1\nThe permissions script checksum/);
-    // Execute the one-shot task with an inert helper and a simulated package user.
-    const checker = path.join(pkg,'target/lib/check-usb-v3.sh');
-    fs.mkdirSync(path.dirname(checker));
-    const fake = '[[ "$*" == "' + Object.values(target).join(' ') + '" ]] || exit 1\nexit 69';
-    fs.writeFileSync(checker, fake);
-    const testedRepair = command.replaceAll('/var/packages/synosimpleusbmirror',pkg)
-      .replaceAll('PATH=/usr/bin:', 'PATH='+tools+':/usr/bin:')
-      .replace(/[0-9a-f]{64}/, crypto.createHash('sha256').update(fake).digest('hex'));
-    const run = spawnSync('bash',{input:testedRepair,encoding:'utf8'});
-    assert.equal(run.status,69,run.stderr);
-    const outcome=path.join(pkg,'var/mirror/rights',rid+'.result');
-    assert.equal(fs.readFileSync(outcome,'utf8'),'69\n');
-    fs.writeFileSync(checker, 'exit 0');
-    assert.equal(spawnSync('bash',{input:testedRepair}).status,1);
-    assert.equal(fs.readFileSync(outcome,'utf8'),'1\n');
   } finally { fs.rmSync(tmp,{recursive:true,force:true}); }
   console.log('OK: disabled root task, startup, results, cleanup, resuming, integrity checks and shell execution.');
 }

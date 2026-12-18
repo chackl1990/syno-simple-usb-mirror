@@ -15,8 +15,8 @@ let showLegacyAction = false;
 let denyConfirmation = false;
 const location = {protocol: 'https:', origin: 'https://nas.example.test:5001'};
 const scope = vm.createContext({
-  URL, URLSearchParams,
-  window: {location, parent: {SYNO: {SDS: {Session: {SynoToken: 'test-token'}}}}},
+  URL, URLSearchParams, TextEncoder,
+  window: {location, crypto: require('node:crypto').webcrypto, parent: {SYNO: {SDS: {Session: {SynoToken: 'test-token'}}}}},
   fetch: async (target, options) => {
     const url = new URL(target);
     const p = Object.fromEntries(options.body);
@@ -58,10 +58,6 @@ const scope = vm.createContext({
       });
       if (!existing) tasks.push(task);
       data = {id: task.id};
-    } else if (p.method === 'run') {
-      assert.equal(p.api, 'SYNO.Core.TaskScheduler');
-      assert.deepEqual(JSON.parse(p.tasks), [{ id: tasks[1].id, real_owner: 'root' }]);
-      data = {};
     } else if (p.method === 'delete') {
       assert.equal(p.api, 'SYNO.Core.TaskScheduler');
       const selected = JSON.parse(p.tasks);
@@ -119,51 +115,57 @@ async function main() {
   assert.equal(calls.filter(p => p.method === 'create').length, 1);
   console.log('OK: DSM task creation, verification, adoption, editing, disabling and removal preserve unrelated tasks.');
 
-  const key = 'x'.repeat(32);
-  const checked = { ...job, checkUsb: true };
-  await assert.rejects(api.setCheck(job, key, ''), /password/);
-  await assert.rejects(api.setCheck(job, 'bad', 'secret-value'), /Invalid USB key/);
-  await api.setCheck(job, key, 'secret-value');
-  assert.equal(tasks.length, 2);
-  assert.equal(tasks[1].enable, false);
-  assert.equal((await api.find(job)).checkKey, key);
-  const helperHash = (file) => {
-    const helper = fs.readFileSync(require('node:path').join(__dirname, 'payload/lib', file), 'utf8');
-    return require('node:crypto').createHash('sha256').update(helper.replace(/\n+$/, '')).digest('hex');
-  };
-  const hash = helperHash('check-usb-v3.sh');
-  assert.ok(tasks[1].extra.script.includes(hash));
-  assert.ok(!tasks[1].extra.script.includes('secret-value'));
-  assert.equal(await api.runChecked(checked), false);
-  assert.equal(calls.filter(p => p.method === 'run').length, 1);
-  await api.save(checked, weekly, 'secret-value');
-  assert.equal((await api.find(job)).checkKey, key);
-  const plan = JSON.stringify(tasks[1].schedule);
-  const currentScript = tasks[1].extra.script;
-  for (const file of ['check-usb.sh', 'check-usb-v2.sh']) {
-    const previous = currentScript.replace('check-usb-v3.sh', file).replace(hash, helperHash(file));
-    tasks[1].extra.script = previous;
-    assert.equal((await api.find(job)).legacyCheck, true);
-    assert.equal(await api.runChecked(checked), true);
-    await api.save(checked, weekly, 'secret-value');
-    assert.equal(tasks[1].extra.script, previous);
-    await assert.rejects(api.setCheck(job, key, ''), /password/);
-    await api.setCheck(job, key, 'secret-value');
-    assert.equal(tasks[1].extra.script, currentScript);
-    assert.equal(JSON.stringify(tasks[1].schedule), plan);
-    assert.equal(tasks[1].enable, true);
+  // These are the exact on-disk DSM task commands from RC3 through RC8.
+  const previous = [
+    ['check-usb.sh', 'e5801272dc60feaddaf9d95f780cd607b0114e38cd214829105187702f1d1d6a'],
+    ['check-usb-v2.sh', '0d14618d308e4ad377b702a56516d0fde5e1dec087f6eb010020910d92e90e90'],
+    ['check-usb-v3.sh', '059abbb3e7bcf5aa82d2fbd5bcd3b52a1964ecff57de5c3e6f54b325ce797147'],
+  ];
+  for (const [file, hash] of previous) {
+    const command = [
+      'export PATH=/usr/bin:/bin:/usr/sbin:/sbin',
+      'unset BASH_ENV ENV',
+      'payload=$(cat /var/packages/synosimpleusbmirror/target/lib/' + file + ') || exit 1',
+      'digest=$(printf %s "$payload" | sha256sum) || exit 1',
+      '[ "${digest%% *}" = "' + hash + '" ] || exit 1',
+      'exec /bin/bash -p -c "$payload" usb-check ' + job.id + ' ' + 'x'.repeat(32),
+    ].join('\r\n');
+    const customPlan = { ...scheduled.schedule, repeat_hour: 2, monthly_week: '[2]' };
+    const plan = JSON.stringify(customPlan);
+    const enabled = file !== 'check-usb-v2.sh';
+    const old = {
+      ...scheduled, id: nextId++, name: 'USBMirror ' + job.id.slice(0,12) + ' Photos',
+      enable: file === 'check-usb.sh' ? '1' : enabled,
+      schedule: customPlan, extra: {script:command, notify_enable:true, notify_mail:'local@example.test'},
+    };
+    tasks.push(old);
+    assert.equal((await api.find(job)).legacy,true);
+    await assert.rejects(api.migrate(job,old.id,''), /password/);
+    await assert.rejects(api.migrate(job,old.id+1,'secret-value'), /changed/);
+    assert.equal(old.extra.script,command);
+    old.extra.script = command.replace(hash, '0'.repeat(64));
+    await assert.rejects(api.migrate(job,old.id,'secret-value'), /mismatched/);
+    old.extra.script = command + ' 35:8:1 ' + 't'.repeat(32);
+    await assert.rejects(api.migrate(job,old.id,'secret-value'), /mismatched/);
+    old.extra.script = command;
+    await api.migrate(job, old.id, 'secret-value');
+    const updated = await api.find(job);
+    assert.equal(updated.id,old.id);
+    assert.equal(updated.legacy,false);
+    assert.equal(JSON.stringify(updated.schedule),plan);
+    assert.equal(updated.enable,enabled);
+    assert.equal(updated.extra.notify_mail,'local@example.test');
+    assert.equal(updated.extra.script,scheduled.extra.script);
+    assert.ok(!updated.extra.script.includes('secret-value'));
+    await assert.rejects(api.migrate(job,old.id,'secret-value'), /changed/);
+    // Disabled tasks can also be removed without updating them first.
+    if (!enabled) old.extra.script = command;
+    await api.remove(job);
+    assert.deepEqual(tasks, [other]);
   }
-  tasks[1].extra.script += ' # changed';
-  await assert.rejects(api.runChecked(checked), /mismatched/);
-  tasks[1].extra.script = tasks[1].extra.script.replace(' # changed', '');
-  await api.setCheck(job, '', 'secret-value');
-  assert.equal(tasks[1].enable, true);
-  assert.equal(JSON.stringify(tasks[1].schedule), plan);
-  assert.match(tasks[1].extra.script, /exec su -s/);
-  await assert.rejects(api.runChecked(checked), /authorize/);
-  await api.remove(job);
-  assert.deepEqual(tasks, [other]);
-  console.log('OK: authorized USB check tasks preserve schedules and verify the helper and run command.');
+  assert.equal(calls.filter(p=>p.method==='create').length,1);
+  assert.equal(calls.filter(p=>p.method==='run').length,0);
+  console.log('OK: RC3–RC8 tasks upgrade in place, preserving advanced schedules and disabled states.');
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

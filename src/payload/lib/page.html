@@ -47,11 +47,9 @@ th:last-child,td.actions{text-align:right;width:1%}
 @media(max-width:1280px){th,td{padding:8px 7px}.timestamp{white-space:normal;display:inline-block;min-width:10ch}}
 @media(max-width:1050px){main{padding:12px}th,td{padding:8px 5px}table{font-size:13px}}
 [data-state=running]{color:#1663a5;white-space:nowrap}[data-state=error],[data-state=interrupted],#feedback[data-error=true]{color:#a52527}
-[data-state=success],[data-state=repaired]{color:#13734c}
-[data-state=repair_error],#repair-error{color:#a52527}
-[data-state=repair_skipped],.drive-status strong{color:#865000}
-.drive-status strong{display:block}
-#repair-target{overflow-wrap:anywhere}
+[data-state=success]{color:#13734c}
+.drive-status strong,.schedule-notice{display:block;color:#865000}
+.schedule-notice{margin-top:5px;font-weight:600;white-space:nowrap}
 [data-state=warning]{color:#865000;font-weight:600;min-width:155px}
 [data-state=warning] small{display:block;color:inherit;font-weight:400;margin-top:3px}
 #feedback:not(:empty){margin-top:8px}
@@ -89,7 +87,7 @@ dialog::backdrop{background:#1b2c4962}
 .help-content details p,.help-content ol{margin:0 0 12px 18px}
 .help-content ol{padding-left:12px}
 .help-content li+li{margin-top:5px}
-dialog form,#update-dialog[open]{display:grid;gap:9px}
+dialog form,#schedule-fields:not([hidden]),#update-dialog[open]{display:grid;gap:9px}
 dialog label{font-weight:550}
 dialog input:not([type=checkbox]),dialog select,dialog textarea{width:100%;border:1px solid #aebdd0;border-radius:4px;padding:6px}
 dialog textarea{resize:vertical}
@@ -175,9 +173,10 @@ Backups are unencrypted and have no version history.
 <details>
 <summary>Schedule, monitor or cancel a job</summary>
 <p>Use <strong>Actions → Schedule</strong> to select days and a start time in NAS time. Confirm with your DSM password. Connect the matching drive before the scheduled start.</p>
+<p>If you see <strong>Update schedule</strong> after an upgrade, open it over HTTPS and confirm with your DSM password before the next scheduled run. The job keeps its existing schedule and enabled state. Manual runs work immediately.</p>
 <p><strong>Running (2/5)</strong> means the second of five shares is being processed. USB read and write rates include other activity on the disk. Jobs sharing a destination run one at a time.</p>
 <p>Open <strong>Actions → Log</strong> to follow the latest entries. Turn off <strong>Auto-scroll</strong> to read earlier lines while the log updates. Turn it back on to jump to the end.</p>
-<p><strong>Actions → Cancel</strong> stops a queued or running job. It cannot undo changes already made. Wait for flushing and repairs to finish before unplugging the drive.</p>
+<p><strong>Actions → Cancel</strong> stops a queued or running job. It cannot undo changes already made. Wait until the job finishes flushing writes, then safely eject the drive in DSM.</p>
 </details>
 <details>
 <summary>What happens to unfinished files after an interruption?</summary>
@@ -191,12 +190,9 @@ Backups are unencrypted and have no version history.
 <p><strong>Usage</strong> and <strong>Free Space</strong> show the current destination partition. The status shows the result of the last backup. Open <strong>Actions → Log</strong> to see why it warned or failed.</p>
 </details>
 <details>
-<summary>Delete before copying or check the file system</summary>
-<p>Both options are off by default. To free space before copying each share, enable <strong>Delete obsolete files before copying each share</strong>. Deletions are permanent even if copying fails.</p>
-<p>Close open files before the backup. The app closes the USB log, writes the completion marker, flushes pending writes and waits five seconds before unmounting. USB discovery and polling pause until the check finishes. The time under <strong>USB drive</strong> records the copy. A later repair failure still makes the job fail. Repair output appears only in <strong>Actions → Log</strong> on the NAS.</p>
-<p>On exFAT, the app checks the result of automatic repair. If errors remain, it retries once with automatic confirmation (<code>-y</code>). <strong>Repair can truncate or remove damaged files.</strong> To update an older task, open DSM over HTTPS, choose <strong>Actions → Edit</strong>, confirm with your DSM password and save once.</p>
-<p>A missing tool leaves the partition mounted and triggers a warning. A busy partition stops the check. After a successful repair DSM mounts the partition read-write. If repair cannot be verified, the app attempts a read-only remount.</p>
-<p><strong>Actions → Repair USB now</strong> also works on a read-only partition. First save important readable files elsewhere. Connect only the matching drive, check the displayed USB path and confirm with your DSM password over HTTPS. This action works independently of the automatic setting. It leaves backup timestamps unchanged and runs no copy or deletion pass.</p>
+<summary>Free space before copying a share</summary>
+<p>By default, the backup copies each share before removing obsolete files. If space is tight, open <strong>Actions → Edit</strong> and select <strong>Delete obsolete files before copying each share</strong>. Deletions are permanent even if copying fails.</p>
+<p>After copying, the app closes the USB log, writes the completion marker and forces a final disk sync. The drive stays mounted. A read-only drive cannot receive a backup.</p>
 </details>
 <details>
 <summary>Recover files or delete a job</summary>
@@ -234,29 +230,8 @@ Backups are unencrypted and have no version history.
 <p class="hint" id="space-help">The default is 90%. Set 100% to turn off space warnings for this backup.</p>
 <label><input id="delete-first" type="checkbox"> Delete obsolete files before copying each share</label>
 <p class="hint">Frees up USB space. Deletions cannot be undone if copying fails.</p>
-<label><input id="check-usb" type="checkbox"> Check and repair the USB file system after backup</label>
-<p class="hint" id="check-info" hidden>DSM temporarily unmounts the partition after the mirror and completion marker are flushed. If exFAT errors remain, repair retries with automatic confirmation (-y). <strong>Damaged files may be shortened or deleted.</strong> A missing tool leaves the drive mounted and triggers a warning. Repair details stay in the NAS job log.</p>
-<p id="check-upgrade" hidden>Save once with your DSM password to authorize the updated automatic exFAT repair and detailed NAS logs. Your schedule is preserved.</p>
-<label id="check-auth" hidden>DSM password to authorize the task change
-<input id="check-password" type="password" autocomplete="off"></label>
 <div class="dialog-actions"><button type="button" data-close="editor">Cancel</button><button class="primary">Save</button></div>
 <p id="edit-error" role="alert"></p>
-</form>
-</dialog>
-<dialog id="repair-dialog" aria-labelledby="repair-title">
-<form id="repair-form" autocomplete="off">
-<h2 id="repair-title">Repair USB now</h2>
-<p id="repair-target"></p>
-<p>Close open files on this partition. DSM will unmount it, check and repair the file system, then mount it read-write if successful. Details appear in the NAS job log.</p>
-<p><strong>Repair can truncate or remove damaged files.</strong> On exFAT the app may automatically confirm repairs (-y). Save important files elsewhere first.</p>
-<p>No backup will run. The completion marker and backup timestamps stay unchanged. Do not disconnect the drive.</p>
-<label for="repair-password">Password for your DSM account</label>
-<input id="repair-password" type="password" autocomplete="off" required>
-<p id="repair-error" role="alert"></p>
-<div class="dialog-actions">
-<button type="button" data-close="repair-dialog" autofocus>Cancel</button>
-<button id="repair-confirm" class="primary">Confirm and repair</button>
-</div>
 </form>
 </dialog>
 <dialog id="marker">
@@ -272,8 +247,9 @@ Backups are unencrypted and have no version history.
 </dialog>
 <dialog id="schedule">
 <form id="schedule-form" autocomplete="off">
-<h2>Schedule in DSM Task Scheduler</h2>
+<h2 id="schedule-title">Schedule in DSM Task Scheduler</h2>
 <p id="schedule-job"></p>
+<div id="schedule-fields">
 <label><input id="schedule-enabled" type="checkbox" checked> Enable schedule</label>
 <label for="schedule-time">Start time (NAS time)</label>
 <input id="schedule-time" type="time" value="02:00" required>
@@ -286,6 +262,7 @@ Backups are unencrypted and have no version history.
 <label><input type="checkbox" value="6" checked> Saturday</label>
 <label><input type="checkbox" value="0" checked> Sunday</label>
 </fieldset>
+</div>
 <label for="schedule-password">Password for your DSM account</label>
 <input id="schedule-password" type="password" autocomplete="off" required>
 <p class="hint">DSM confirms task changes over HTTPS. Connect the matching USB drive before the scheduled start.</p>
